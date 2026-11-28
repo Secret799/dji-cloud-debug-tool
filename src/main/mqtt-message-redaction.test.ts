@@ -171,4 +171,20 @@ describe('MQTT message redaction', () => {
     })
     expect(record).not.toHaveProperty('accessKeySecret')
   })
+
+  it('redacts app credentials and nested broker passwords', () => {
+    const redacted = JSON.parse(redactMqttPayload(JSON.stringify({
+      app_key: 'app-key-value',
+      app_license: 'app-license-value',
+      mqtt_broker: { host: 'broker.example', password: 'broker-password' },
+      label: 'keep-me',
+    }))) as Record<string, unknown>
+
+    expect(redacted).toEqual({
+      app_key: '[REDACTED]',
+      app_license: '[REDACTED]',
+      mqtt_broker: { host: 'broker.example', password: '[REDACTED]' },
+      label: 'keep-me',
+    })
+  })
 })

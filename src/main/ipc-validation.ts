@@ -53,6 +53,7 @@ const ALLOWED_RENDERER_STORAGE_KEYS = new Set([
   'dji-cloud-studio.sidebar-width',
   'dji-cloud-studio.telemetry-cache.v1',
   'dji-cloud-studio.telemetry-layout.v1',
+  'dji-cloud-studio.cloud-responder-templates',
 ])
 
 export class IpcValidationError extends Error {

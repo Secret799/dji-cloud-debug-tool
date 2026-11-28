@@ -4,6 +4,8 @@ import type { ConnectionProfile, MqttMessageRecord } from '../../../shared/contr
 import type { CommandTransaction } from '../lib/dji'
 import {
   buildTraceRepublishPayload,
+  buildTracePublishPayload,
+  manualReplyDraft,
   DeviceTrace,
   traceRecordCategory,
   traceTransactionMatchesFocus,
@@ -75,4 +77,16 @@ describe('DeviceTrace', () => {
 
     expect(JSON.parse(payload)).toMatchObject({ tid: 'new-tid', bid: 'bid-1', method: 'cover_open' })
   })
+
+  it('keeps manual reply identity unchanged when publishing', () => {
+    const payload = buildTracePublishPayload(JSON.stringify({ tid: 'edited', bid: 'edited', method: 'edited', data: { output: 42 } }), { tid: 'tid-1', bid: 'bid-1', method: 'config' }, () => 'new-tid')
+    expect(JSON.parse(payload)).toMatchObject({ tid: 'tid-1', bid: 'bid-1', method: 'config', data: { output: 42 } })
+  })
+})
+
+it('手动应答预填模板且只允许需回执事件', () => {
+  const record = { ...records[0], topic: 'thing/product/D1/requests', payload: JSON.stringify({ tid: 'one', method: 'config', need_reply: 0 }) }
+  const reply = manualReplyDraft(record, { config: { enabled: true } }, 1)
+  expect(JSON.parse(reply!.payload)).toEqual({ tid: 'one', method: 'config', timestamp: 1, data: { result: 0, output: { enabled: true } } })
+  expect(manualReplyDraft({ ...record, topic: 'thing/product/D1/events' }, {})).toBeUndefined()
 })

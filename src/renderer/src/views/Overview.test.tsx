@@ -195,7 +195,7 @@ describe('payload message list', () => {
 })
 
 describe('device event workspace', () => {
-  it('uses a type list on the left and shows only HMS message details on the right', () => {
+  it('uses a type list on the left and includes non-HMS events on the right', () => {
     const hmsRecord = {
       id: 'hms-event', profileId: 'profile', direction: 'in', topic: 'thing/product/DOCK-1/events',
       payload: JSON.stringify({
@@ -254,8 +254,8 @@ describe('device event workspace', () => {
     expect(markup.match(/class="event-message-list-row"/g)).toHaveLength(2)
     expect(markup.match(/class="event-message-detail-button"/g)).toHaveLength(2)
     expect(markup).not.toContain('class="event-message-detail"')
-    expect(markup).not.toContain('DRC 状态通知')
-    expect(markup).not.toContain('drc_status_notify')
+    expect(markup).toContain('DRC 状态通知')
+    expect(markup).toContain('drc_status_notify')
 
     const detailMarkup = renderToStaticMarkup(<HmsPayloadDetails payload={hmsRecord.payload} />)
     expect(detailMarkup.match(/class="hms-alarm-item /g)).toHaveLength(2)

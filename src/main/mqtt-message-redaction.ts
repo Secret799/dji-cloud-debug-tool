@@ -37,6 +37,8 @@ const SENSITIVE_KEYS = new Set([
   'privatekey',
   'password',
   'passwd',
+  'appkey',
+  'applicense',
   'token',
   'secret',
 ])
@@ -49,6 +51,8 @@ const SENSITIVE_KEY_PATTERN = [
   '(?:client|device|api)[\\s_.-]*secret',
   'private[\\s_.-]*key',
   '(?:proxy[\\s_.-]*)?authorization',
+  'app[\\s_.-]*key',
+  'app[\\s_.-]*license',
   'password',
   'passwd',
   'token',

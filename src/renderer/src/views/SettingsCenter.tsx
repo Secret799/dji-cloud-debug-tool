@@ -7,8 +7,9 @@ import { DataVersions } from './DataVersions'
 import { DjiConfigCenter } from './DjiConfigCenter'
 import { OssManager } from './OssManager'
 import { createDefaultTelemetryLayout } from '../lib/telemetry-layout'
+import { parseResponderTemplateDraft, responderTemplates as defaultResponderTemplates } from '../lib/cloud-responder'
 
-export type SettingsSection = 'general' | 'oss' | 'sync' | 'telemetry' | 'updates'
+export type SettingsSection = 'general' | 'oss' | 'sync' | 'telemetry' | 'responder' | 'updates'
 
 interface SettingsCenterProps {
   sidebarWidth: number
@@ -27,6 +28,8 @@ interface SettingsCenterProps {
   onOverviewChange?: (overview: WebDavOverview) => void
   telemetryConfig?: TelemetryLayoutConfig
   onTelemetryChange?: (config: TelemetryLayoutConfig) => void
+  responderTemplates?: Record<string, Record<string, unknown>>
+  onResponderTemplatesChange?: (templates: Record<string, Record<string, unknown>>) => void
 }
 
 const sections: Array<{
@@ -39,6 +42,7 @@ const sections: Array<{
   { id: 'oss', label: '对象存储', description: '日志与固件资源', icon: Database },
   { id: 'sync', label: '云同步', description: 'WebDAV 加密同步', icon: Cloud },
   { id: 'telemetry', label: '监测布局', description: '页签与字段设置', icon: ListTree },
+  { id: 'responder', label: '云端应答', description: '请求模板与自动回复', icon: ListTree },
   { id: 'updates', label: '软件更新', description: '版本与安装包', icon: RefreshCw },
 ]
 
@@ -59,10 +63,14 @@ export function SettingsCenter({
   onOverviewChange,
   telemetryConfig,
   onTelemetryChange = () => undefined,
+  responderTemplates = { ...defaultResponderTemplates() },
+  onResponderTemplatesChange = () => undefined,
 }: SettingsCenterProps) {
   const [localSection, setLocalSection] = useState<SettingsSection>('general')
   const activeSection = section ?? localSection
   const [query, setQuery] = useState('')
+  const [templateDrafts, setTemplateDrafts] = useState<Record<string, string>>(() => Object.fromEntries(Object.entries(responderTemplates).map(([method, template]) => [method, JSON.stringify(template, null, 2)])))
+  const [templateState, setTemplateState] = useState('')
   const filteredSections = useMemo(() => {
     const keyword = query.trim().toLocaleLowerCase()
     if (!keyword) return sections
@@ -165,6 +173,24 @@ export function SettingsCenter({
               </div>
             </div>
           </>
+        ) : activeSection === 'responder' ? (
+          <div className="settings-group">
+            <div className="settings-group-heading"><ListTree size={16} /><div><h3>请求应答模板</h3><p>只允许非敏感 JSON；凭据字段会被拒绝。</p></div></div>
+            {Object.entries(responderTemplates).map(([method, template]) => {
+              const draft = templateDrafts[method] ?? JSON.stringify(template, null, 2)
+              const saveTemplate = (): void => {
+                try {
+                  const next = parseResponderTemplateDraft(draft)
+                  const updated = { ...responderTemplates, [method]: next }
+                  onResponderTemplatesChange(updated)
+                  window.localStorage.setItem('dji-cloud-studio.cloud-responder-templates', JSON.stringify(updated))
+                  setTemplateState('已保存')
+                } catch (error) { setTemplateState(error instanceof Error ? error.message : '模板 JSON 无效') }
+              }
+              return <label className="settings-control-row" key={method}><div><strong>{method}</strong><span>requests_reply output</span></div><textarea rows={3} value={draft} onChange={(event) => setTemplateDrafts((current) => ({ ...current, [method]: event.target.value }))} onBlur={saveTemplate} /></label>
+            })}
+            <span className="settings-status">{templateState}</span>
+          </div>
         ) : activeSection === 'oss' ? (
           <div className="settings-embedded-page">
             <OssManager

@@ -152,6 +152,9 @@ interface OverviewProps {
   mediaServers?: MediaServerProfile[]
   traceFocus?: TraceFocus
   onOpenMediaPreview?: (request: ExternalMediaPreviewRequest) => void
+  responderTemplates?: Record<string, Record<string, unknown>>
+  autoResponderEnabled?: boolean
+  onAutoResponderChange?: (enabled: boolean) => void
 }
 
 const MAX_TELEMETRY_FIELDS = 500
@@ -1160,7 +1163,11 @@ export function DeviceEventWorkspace({
 }) {
   const [selectedMethod, setSelectedMethod] = useState<string>(EVENT_TYPE_OPTIONS[0].method)
   const [selectedMessageId, setSelectedMessageId] = useState('')
-  const selectedType = EVENT_TYPE_OPTIONS.find((option) => option.method === selectedMethod)
+  const options = [...new Map([
+    ...EVENT_TYPE_OPTIONS.map(option => [String(option.method), { method: String(option.method), label: String(option.label) }] as const),
+    ...activities.filter(item => item.kind === 'event').map(item => [item.method, { method: item.method, label: item.label }] as const),
+  ]).values()]
+  const selectedType = options.find((option) => option.method === selectedMethod)
     ?? EVENT_TYPE_OPTIONS[0]
   const selectedActivities = activities
     .filter((activity) => activity.method === selectedType.method)
@@ -1184,10 +1191,10 @@ export function DeviceEventWorkspace({
       <aside className="event-type-pane">
         <header className="event-pane-header">
           <div><Bell size={17} /><h3>事件类型</h3></div>
-          <span>{EVENT_TYPE_OPTIONS.length} 种</span>
+          <span>{options.length} 种</span>
         </header>
         <nav className="event-type-list" aria-label="事件类型">
-          {EVENT_TYPE_OPTIONS.map((option) => {
+          {options.map((option) => {
             const count = activities.filter((activity) => activity.method === option.method).length
             const active = selectedType.method === option.method
             return (
@@ -1220,7 +1227,7 @@ export function DeviceEventWorkspace({
             <div>
               <Radio size={17} />
               <span>
-                <h3>告警详情</h3>
+                <h3>{selectedType.method === 'hms' ? '告警详情' : '事件详情'}</h3>
                 <small>{selectedType.label} · 消息 #{selectedMessageNumber}</small>
               </span>
             </div>
@@ -1264,14 +1271,18 @@ export function DeviceEventWorkspace({
                     <div><dt>QoS</dt><dd>{selectedActivity.record.qos}</dd></div>
                     <div><dt>大小</dt><dd>{selectedActivity.record.size} B</dd></div>
                   </dl>
-                  <HmsPayloadDetails
+                  {selectedType.method === 'hms' ? <HmsPayloadDetails
                     payload={selectedActivity.record.payload}
                     onOpenTrace={onOpenTrace}
                     onOpenErrorCode={onOpenErrorCode}
-                  />
+                  /> : <pre>{prettyPayload(selectedActivity.record.payload)}</pre>}
               </article>
             </div>
           </div>
+        ) : selectedType.method !== 'hms' ? (
+          <div className="event-message-list">{selectedActivities.map(activity => <button className="event-message-detail-button" key={activity.record.id} onClick={() => setSelectedMessageId(activity.record.id)}>
+            {new Date(activity.record.timestamp).toLocaleString()} · {activity.method} · 查看详情
+          </button>)}</div>
         ) : selectedActivities.length ? (
           <div className="event-message-list" role="table" aria-label="HMS 消息列表">
             <div className="event-message-list-head" role="row">
@@ -1424,6 +1435,9 @@ export function Overview({
   mediaServers = [],
   traceFocus,
   onOpenMediaPreview,
+  responderTemplates,
+  autoResponderEnabled = false,
+  onAutoResponderChange,
 }: OverviewProps) {
   const [activeTab, setActiveTab] = useState<WorkbenchTab>('remote')
   const [localTraceFocus, setLocalTraceFocus] = useState<TraceFocus>()
@@ -1571,7 +1585,7 @@ export function Overview({
     return activity && isPayloadActivity(activity) ? [activity] : []
   })
   const generalActivities = deviceActivities.filter((activity) => !isPayloadActivity(activity))
-  const hmsActivities = generalActivities.filter((activity) => activity.method === 'hms')
+  const eventActivities = generalActivities.filter(activity => activity.kind === 'event')
   const payloadIndexes = Array.from(new Set(payloadActivities.map((activity) => activity.psdkIndex)))
     .sort((left, right) => left - right)
   const latestPsdkIndex = payloadActivities.at(-1)?.psdkIndex
@@ -1670,7 +1684,7 @@ export function Overview({
   const supportsFirmwareUpgrade = deviceType === 'dock' && gatewayCapabilities.firmwareUpgrade
   const tabs: { id: WorkbenchTab; label: string; icon: typeof Activity; count?: number }[] = [
     { id: 'remote', label: '遥测', icon: Activity },
-    { id: 'events', label: '事件', icon: Bell, count: hmsActivities.length },
+    { id: 'events', label: '事件', icon: Bell, count: eventActivities.length },
     { id: 'commands', label: '指令', icon: Command },
     { id: 'payload', label: '负载', icon: Box, count: payloadIndexes.length },
     { id: 'trace', label: '报文', icon: MessagesSquare, count: deviceRecords.length },
@@ -2342,7 +2356,7 @@ export function Overview({
           )}
           {activeWorkbenchTab === 'events' && (
             <DeviceEventWorkspace
-              activities={generalActivities}
+              activities={eventActivities}
               onNotify={onNotify}
               onOpenTrace={openTrace}
               onOpenErrorCode={onOpenErrorCode}
@@ -2361,6 +2375,9 @@ export function Overview({
               onClear={onClear}
               onNotify={onNotify}
               focus={activeTraceFocus}
+              responderTemplates={responderTemplates}
+              autoResponderEnabled={autoResponderEnabled}
+              onAutoResponderChange={onAutoResponderChange}
             />
           )}
           {configured && gatewayCapabilities.deviceControl && <section className="control-center-workspace" hidden={activeWorkbenchTab !== 'commands'}>

@@ -1340,13 +1340,14 @@ export const mergeTelemetry = (
 
 export const commandTransactions = (records: MqttMessageRecord[], now = Date.now()): CommandTransaction[] => {
   const transactions = new Map<string, CommandTransaction>()
-  // Publish acknowledgements can arrive after device replies; index requests first.
-  const orderedRecords = [
-    ...records.filter((record) => record.direction === 'out' && record.topic.endsWith('/services')),
-    ...records.filter((record) => record.direction === 'in' && record.topic.endsWith('/services_reply')),
-  ]
+  const isRequest = (record: MqttMessageRecord): boolean =>
+    record.direction === 'out' && record.topic.endsWith('/services')
+    || record.direction === 'in' && (record.topic.endsWith('/requests') || record.topic.endsWith('/status'))
+  const isReply = (record: MqttMessageRecord): boolean =>
+    record.direction === 'in' && record.topic.endsWith('/services_reply')
+    || record.direction === 'out' && (record.topic.endsWith('/requests_reply') || record.topic.endsWith('/status_reply'))
+  const orderedRecords = [...records.filter(isRequest), ...records.filter(isReply)]
   for (const record of orderedRecords) {
-    if (!record.topic.endsWith('/services') && !record.topic.endsWith('/services_reply')) continue
     try {
       const payload = JSON.parse(record.payload) as {
         tid?: string
@@ -1357,7 +1358,7 @@ export const commandTransactions = (records: MqttMessageRecord[], now = Date.now
       if (!payload.tid) continue
       const gatewaySn = extractTopicSn(record.topic) ?? ''
       const transactionKey = `${gatewaySn}:${payload.tid}`
-      if (record.direction === 'out' && record.topic.endsWith('/services')) {
+      if (isRequest(record)) {
         transactions.set(transactionKey, {
           tid: payload.tid,
           bid: payload.bid,
@@ -1367,7 +1368,7 @@ export const commandTransactions = (records: MqttMessageRecord[], now = Date.now
           status: 'pending',
           request: record,
         })
-      } else if (record.direction === 'in' && record.topic.endsWith('/services_reply')) {
+      } else if (isReply(record)) {
         const pending = transactions.get(transactionKey)
         if (!pending) continue
         if (pending.bid && payload.bid && pending.bid !== payload.bid) continue

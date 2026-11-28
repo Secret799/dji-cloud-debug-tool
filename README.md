@@ -53,7 +53,8 @@
 - Access Key、Secret Key 和 Session Token 由主进程使用应用内固定密钥和 AES-256-GCM 加密保存。
 - 固件升级工作台可选择本地固件包，上传到指定对象存储，并自动计算 MD5 和文件大小。
 - 核对目标设备、版本、下载 URL 和文件信息后发送 `ota_create`。
-- 处理 `ota_progress` 升级进度，并自动发送 `events_reply`。
+- 处理 `ota_progress` 升级进度，并通过云端应答器按 `need_reply` 发送 `events_reply`；默认关闭自动应答，仅本工具发起的会话保留必要回执。
+- 报文页支持按 `requests`、`status`、`drc` 分类查看事务，并可在 Inspector 原样发布手动应答；设置页模板在保存后用于 `requests_reply`，编辑中的 JSON 不会被即时回滚。
 - 远程日志中心可查询机场/飞行器日志、选择文件、上传到 OSS/S3/MinIO、查看进度或取消任务。
 - OSS 配置详情展示远程日志与固件升级的常用对象 Key 示例，方便新增配置时核对命名。
 

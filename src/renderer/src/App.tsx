@@ -47,7 +47,6 @@ import { MapSourceModal } from './components/MapSourceModal'
 import { Sidebar } from './components/Sidebar'
 import { Tooltip } from './components/Tooltip'
 import {
-  buildDrcStatusEventReply,
   buildServicePayload,
   commandTransactions,
   createDevice,
@@ -71,7 +70,7 @@ import { SettingsCenter, type SettingsSection } from './views/SettingsCenter'
 import { errorCodeStats, formatServiceError } from './lib/dji-error-codes'
 import { superDockErrorCodeStats } from './lib/superdock-error-codes'
 import type { ExternalMediaPreviewRequest } from './lib/media'
-import { buildFirmwareEventReply } from './lib/dji-firmware'
+import { buildCloudResponderAction, registerResponderSession, loadResponderTemplates, resourceKey, responderSessionsAfterConnectionStatus, reportResponderPublish } from './lib/cloud-responder'
 import {
   loadTelemetryLayout,
   reconcileTelemetryLayout,
@@ -189,6 +188,15 @@ export default function App() {
   const [deviceArchives, setDeviceArchives] = useState<DeviceArchive[]>([])
   const deviceArchivesRef = useRef<DeviceArchive[]>([])
   const [selectedDeviceSn, setSelectedDeviceSn] = useState('')
+  const [autoResponderEnabled, setAutoResponderEnabled] = useState<Record<string, boolean>>({})
+  const autoResponderEnabledRef = useRef(autoResponderEnabled)
+  const [responderTemplateConfig, setResponderTemplateConfig] = useState(loadResponderTemplates)
+  const responderTemplatesRef = useRef(responderTemplateConfig)
+  const setAutoResponder = (profileId: string, enabled: boolean): void => {
+    const next = { ...autoResponderEnabledRef.current, [profileId]: enabled }
+    autoResponderEnabledRef.current = next
+    setAutoResponderEnabled(next)
+  }
   const [activeView, setActiveView] = useState<WorkspaceView>('overview')
   const [errorCodeFocus, setErrorCodeFocus] = useState('')
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('general')
@@ -224,6 +232,13 @@ export default function App() {
   const subscriptionSyncGenerationRef = useRef<Record<string, number>>({})
   const discoveredAircraftSubscriptionRef = useRef(new Set<string>())
   const pendingServiceRepliesRef = useRef(new Map<string, PendingServiceReply>())
+  const responderSessionsRef = useRef(new Map<string, Set<string>>())
+  const waylineResourcesRef = useRef(new Map<string, { url: string; fingerprint: string }>())
+  const clearWaylineResources = (profileId: string): void => {
+    for (const key of waylineResourcesRef.current.keys()) {
+      if (key.startsWith(`${encodeURIComponent(profileId)}:`)) waylineResourcesRef.current.delete(key)
+    }
+  }
 
   useEffect(() => {
     if (activeView !== 'media') setMediaPreviewRequest(undefined)
@@ -405,6 +420,9 @@ export default function App() {
   }
 
   const refreshSynchronizedState = useCallback(async (): Promise<void> => {
+    const templates = loadResponderTemplates()
+    responderTemplatesRef.current = templates
+    setResponderTemplateConfig(templates)
     const [loadedProfiles, loadedMediaServers, loadedObjectStorageProfiles] = await Promise.all([
       window.djiApi.profiles.list(),
       window.djiApi.media.listServers(),
@@ -686,6 +704,9 @@ export default function App() {
     const unsubscribe = window.djiApi.events.onRuntimeEvent((event) => {
       if (disposed) return
       if (event.type === 'status') {
+        setAutoResponder(event.profileId, false)
+        responderSessionsRef.current = responderSessionsAfterConnectionStatus(responderSessionsRef.current, event.profileId, event.status)
+        if (event.status === 'disconnected' || event.status === 'error') clearWaylineResources(event.profileId)
         setStatusSnapshot(event.profileId, event.status, event.at)
         if (event.status === 'error' && event.detail) showToast(event.detail, 'error')
         if (event.status === 'connected') {
@@ -710,29 +731,20 @@ export default function App() {
       }
 
       if (event.type === 'message') {
-        const drcStatusEventReply = buildDrcStatusEventReply(event.message)
-        if (drcStatusEventReply) {
-          void window.djiApi.mqtt.publish({
+        const responderAction = buildCloudResponderAction(event.message, {
+          enabled: autoResponderEnabledRef.current[event.profileId],
+          initiatedSessions: responderSessionsRef.current.get(event.profileId),
+          templates: responderTemplatesRef.current,
+          resourceTemplates: waylineResourcesRef.current,
+        })
+        if (responderAction?.kind === 'publish') {
+          void reportResponderPublish(() => window.djiApi.mqtt.publish({
             profileId: event.profileId,
-            topic: drcStatusEventReply.topic,
-            payload: drcStatusEventReply.payload,
+            topic: responderAction.topic,
+            payload: responderAction.payload,
             qos: 1,
             retain: false,
-          }).then((result) => {
-            if (!result.ok) showToast(`DRC 状态确认失败：${result.error ?? '未知错误'}`, 'error')
-          }).catch((error) => showToast(`DRC 状态确认失败：${errorMessage(error)}`, 'error'))
-        }
-        const firmwareEventReply = buildFirmwareEventReply(event.message)
-        if (firmwareEventReply) {
-          void window.djiApi.mqtt.publish({
-            profileId: event.profileId,
-            topic: firmwareEventReply.topic,
-            payload: firmwareEventReply.payload,
-            qos: 1,
-            retain: false,
-          }).then((result) => {
-            if (!result.ok) showToast(`固件升级进度确认失败：${result.error ?? '未知错误'}`, 'error')
-          }).catch((error) => showToast(`固件升级进度确认失败：${errorMessage(error)}`, 'error'))
+          }), message => showToast(message, 'error'))
         }
         const reply = parseServiceReply(event.message)
         if (reply) {
@@ -991,6 +1003,9 @@ export default function App() {
         if (profilesRef.current.length <= 1) throw new Error('至少需要保留一个连接配置')
         const result = await window.djiApi.profiles.remove(profileId)
         if (!result.ok) throw new Error(result.error ?? '删除失败')
+        clearWaylineResources(profileId)
+        setAutoResponder(profileId, false)
+        responderSessionsRef.current.delete(profileId)
         const remaining = profilesRef.current.filter((profile) => profile.id !== profileId)
         setProfilesSnapshot(remaining)
         setActiveProfileId((current) => current === profileId ? remaining[0]?.id ?? '' : current)
@@ -1377,6 +1392,19 @@ export default function App() {
 
     const payload = buildServicePayload(method, data)
     const request = JSON.parse(payload) as { tid: string; bid?: string }
+    const sessions = responderSessionsRef.current.get(profile.id) ?? new Set<string>()
+    responderSessionsRef.current.set(profile.id, registerResponderSession(sessions, gatewaySn, {
+      method,
+      bid: request.bid,
+      flightId: typeof data.flight_id === 'string' ? data.flight_id : undefined,
+    }))
+    if (method === 'flighttask_prepare' && typeof data.flight_id === 'string'
+      && typeof data.file === 'object' && data.file !== null && !Array.isArray(data.file)) {
+      const file = data.file as Record<string, unknown>
+      if (typeof file.url === 'string' && typeof file.fingerprint === 'string') {
+        waylineResourcesRef.current.set(resourceKey(profile.id, gatewaySn, data.flight_id), { url: file.url, fingerprint: file.fingerprint })
+      }
+    }
     const key = serviceReplyKey(profile.id, gatewaySn, request.tid)
     const replyPromise = new Promise<ServiceCallResult>((resolve) => {
       const timer = window.setTimeout(() => {
@@ -1661,6 +1689,9 @@ export default function App() {
                   setMediaPreviewRequest(request)
                   setActiveView('media')
                 }}
+                responderTemplates={responderTemplateConfig}
+                autoResponderEnabled={autoResponderEnabled[activeProfile.id]}
+                onAutoResponderChange={(enabled) => setAutoResponder(activeProfile.id, enabled)}
               />
             </div>
             {activeView === 'map' && (
@@ -1703,6 +1734,11 @@ export default function App() {
                 onNotify={showToast}
                 telemetryConfig={effectiveTelemetryLayout}
                 onTelemetryChange={handleTelemetryLayoutChange}
+                responderTemplates={responderTemplateConfig}
+                onResponderTemplatesChange={(templates) => {
+                  responderTemplatesRef.current = templates
+                  setResponderTemplateConfig(templates)
+                }}
               />
             )}
           </div>

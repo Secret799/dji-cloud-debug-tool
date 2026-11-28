@@ -28,7 +28,7 @@ import { ErrorCodeCard } from '../components/ErrorCodeCard'
 import { Tooltip } from '../components/Tooltip'
 
 export type TraceFocus = { view: 'tx'; tid?: string; bid?: string }
-export type TraceTopicCategory = 'osd' | 'state' | 'services' | 'events' | 'property' | 'other'
+export type TraceTopicCategory = 'osd' | 'state' | 'services' | 'events' | 'requests' | 'status' | 'drc' | 'property' | 'other'
 type TraceView = 'stream' | 'transactions'
 type TraceScope = 'device' | 'all'
 
@@ -37,6 +37,9 @@ const traceCategories: Array<{ id: Exclude<TraceTopicCategory, 'other'>; label: 
   { id: 'state', label: 'state' },
   { id: 'services', label: 'services' },
   { id: 'events', label: 'events' },
+  { id: 'requests', label: 'requests' },
+  { id: 'status', label: 'status' },
+  { id: 'drc', label: 'drc' },
   { id: 'property', label: 'property' },
 ]
 
@@ -46,7 +49,10 @@ export const traceRecordCategory = (record: MqttMessageRecord): TraceTopicCatego
   if (record.topic.endsWith('/osd')) return 'osd'
   if (record.topic.endsWith('/state')) return 'state'
   if (record.topic.includes('/services')) return 'services'
+  if (record.topic.endsWith('/requests') || record.topic.endsWith('/requests_reply')) return 'requests'
+  if (record.topic.endsWith('/status') || record.topic.endsWith('/status_reply')) return 'status'
   if (record.topic.endsWith('/events') || record.topic.endsWith('/events_reply')) return 'events'
+  if (record.topic.includes('/drc/')) return 'drc'
   if (record.topic.includes('/property/')) return 'property'
   return 'other'
 }
@@ -100,6 +106,29 @@ export const buildTraceRepublishPayload = (
   }
 }
 
+type ReplyIdentity = { tid: string; bid?: string; method: string }
+
+export const manualReplyDraft = (record: MqttMessageRecord, templates: Record<string, Record<string, unknown>>, now = Date.now()) => {
+  const envelope = traceRecordEnvelope(record)
+  if (record.direction !== 'in' || typeof envelope.tid !== 'string' || typeof envelope.method !== 'string') return undefined
+  const kind = record.topic.split('/').at(-1)
+  if (!(kind === 'requests' || kind === 'status' || kind === 'events' && envelope.need_reply === 1)) return undefined
+  const identity = { tid: envelope.tid, bid: typeof envelope.bid === 'string' ? envelope.bid : undefined, method: envelope.method }
+  const data = kind === 'requests' ? { result: 0, output: templates[identity.method] ?? {} } : { result: 0 }
+  return { identity, topic: `${record.topic}_reply`, payload: JSON.stringify({ ...identity, timestamp: now, data }, null, 2) }
+}
+
+export const buildTracePublishPayload = (
+  payload: string,
+  manualReply: ReplyIdentity | undefined,
+  createTid: () => string = () => crypto.randomUUID(),
+): string => {
+  const parsed = JSON.parse(payload)
+  if (!manualReply) return buildTraceRepublishPayload(JSON.stringify(parsed, null, 2), createTid)
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('应答须为 JSON 对象')
+  return JSON.stringify({ ...parsed, ...manualReply, bid: manualReply.bid, need_reply: undefined }, null, 2)
+}
+
 const recordBelongsToDevice = (record: MqttMessageRecord, sn: string): boolean =>
   !sn || record.topic.includes(`/${sn}/`)
 
@@ -126,6 +155,9 @@ interface DeviceTraceProps {
   onClear: () => void
   onNotify?: (text: string, tone?: 'info' | 'success' | 'error') => void
   focus?: TraceFocus
+  responderTemplates?: Record<string, Record<string, unknown>>
+  autoResponderEnabled?: boolean
+  onAutoResponderChange?: (enabled: boolean) => void
 }
 
 export function DeviceTrace({
@@ -140,6 +172,9 @@ export function DeviceTrace({
   onClear,
   onNotify,
   focus,
+  responderTemplates = {},
+  autoResponderEnabled = false,
+  onAutoResponderChange,
 }: DeviceTraceProps) {
   const [view, setView] = useState<TraceView>('stream')
   const [scope, setScope] = useState<TraceScope>('device')
@@ -154,6 +189,7 @@ export function DeviceTrace({
   const [publisherPayload, setPublisherPayload] = useState('{\n  "data": {}\n}')
   const [publisherQos, setPublisherQos] = useState<MqttQos>(1)
   const [publisherRetain, setPublisherRetain] = useState(false)
+  const [manualReplyMode, setManualReplyMode] = useState<ReplyIdentity>()
   const [publisherState, setPublisherState] = useState('')
   const [sending, setSending] = useState(false)
   const streamRef = useRef<HTMLDivElement>(null)
@@ -215,6 +251,7 @@ export function DeviceTrace({
   }
 
   const fillPublisher = (record: MqttMessageRecord): void => {
+    setManualReplyMode(undefined)
     setPublisherTopic(record.topic)
     setPublisherPayload(buildTraceRepublishPayload(record.payload))
     setPublisherQos(record.qos)
@@ -225,7 +262,7 @@ export function DeviceTrace({
   const send = async (): Promise<void> => {
     let payload: string
     try {
-      payload = buildTraceRepublishPayload(JSON.stringify(JSON.parse(publisherPayload), null, 2))
+      payload = buildTracePublishPayload(publisherPayload, manualReplyMode)
     } catch {
       setPublisherState('Payload 不是有效 JSON')
       return
@@ -242,9 +279,22 @@ export function DeviceTrace({
     }
   }
 
+  const fillManualReply = (record: MqttMessageRecord): void => {
+    const reply = manualReplyDraft(record, responderTemplates)
+    if (!reply) return
+    setPublisherTopic(reply.topic)
+    setPublisherPayload(reply.payload)
+    setManualReplyMode(reply.identity)
+    setPublisherQos(record.qos)
+    setPublisherRetain(false)
+    setPublisherState('已锁定原事务，可编辑应答内容')
+  }
+
   return (
     <div className="device-trace">
       <header className="trace-toolbar">
+        <label className="check-field"><input type="checkbox" checked={autoResponderEnabled} onChange={(event) => onAutoResponderChange?.(event.target.checked)} /><span>自动应答</span></label>
+        {autoResponderEnabled && <strong>本工具正在代替云平台回复</strong>}
         <div className="segmented trace-view-segmented" role="group" aria-label="报文视图">
           <button type="button" className={view === 'stream' ? 'active' : ''} onClick={() => setView('stream')}>报文流</button>
           <button type="button" className={view === 'transactions' ? 'active' : ''} onClick={() => setView('transactions')}>事务</button>
@@ -328,13 +378,13 @@ export function DeviceTrace({
 
         <aside className="trace-inspector">
           <header><div><span className="eyebrow">TRACE INSPECTOR</span><h3>{selectedRecord?.topic ?? selectedTransaction?.method ?? '未选择报文'}</h3></div>{selectedRecord && <Tooltip label="复制 Payload"><button type="button" className="icon-button" onClick={() => void navigator.clipboard.writeText(selectedRecord.payload)}><Clipboard size={15} /></button></Tooltip>}</header>
-          {selectedRecord ? <><div className="trace-inspector-meta"><span>{selectedRecord.direction === 'in' ? '接收' : '发送'}</span><span>QoS {selectedRecord.qos}</span><span>{selectedRecord.retain ? 'Retained' : 'Not retained'}</span><time>{new Date(selectedRecord.timestamp).toLocaleString()}</time></div><pre>{prettyPayload(selectedRecord.payload)}</pre><button type="button" className="button secondary compact" onClick={() => fillPublisher(selectedRecord)}><Send size={13} />填入发布器</button></> : <div className="trace-empty"><Braces size={22} /><span>选择报文查看详情</span></div>}
+          {selectedRecord ? <><div className="trace-inspector-meta"><span>{selectedRecord.direction === 'in' ? '接收' : '发送'}</span><span>QoS {selectedRecord.qos}</span><span>{selectedRecord.retain ? 'Retained' : 'Not retained'}</span><time>{new Date(selectedRecord.timestamp).toLocaleString()}</time></div><pre>{prettyPayload(selectedRecord.payload)}</pre><button type="button" className="button secondary compact" onClick={() => fillPublisher(selectedRecord)}><Send size={13} />填入发布器</button>{manualReplyDraft(selectedRecord, responderTemplates) && <button type="button" className="button secondary compact" onClick={() => fillManualReply(selectedRecord)}>手动应答</button>}</> : <div className="trace-empty"><Braces size={22} /><span>选择报文查看详情</span></div>}
         </aside>
       </div>
 
       <section className="trace-publisher">
-        <div className="trace-publisher-heading"><div><Send size={15} /><strong>发布器</strong><small>重发时自动生成新的 tid</small></div><span>{publisherState}</span></div>
-        <div className="trace-publisher-row"><label><span>Topic</span><input value={publisherTopic} onChange={(event) => setPublisherTopic(event.target.value)} placeholder="thing/product/{sn}/services" /></label><div className="segmented"><button type="button" className={publisherQos === 0 ? 'active' : ''} onClick={() => setPublisherQos(0)}>Q0</button><button type="button" className={publisherQos === 1 ? 'active' : ''} onClick={() => setPublisherQos(1)}>Q1</button><button type="button" className={publisherQos === 2 ? 'active' : ''} onClick={() => setPublisherQos(2)}>Q2</button></div><label className="check-field"><input type="checkbox" checked={publisherRetain} onChange={(event) => setPublisherRetain(event.target.checked)} /><span>Retain</span></label><button type="button" className="button primary compact" disabled={status !== 'connected' || busy || sending} onClick={() => void send()}>{sending ? '发布中' : '发送'}</button></div>
+        <div className="trace-publisher-heading"><div><Send size={15} /><strong>发布器</strong><small>{manualReplyMode ? '手动应答：沿用原事务' : '重发时自动生成新的 tid'}</small></div><span>{publisherState}</span></div>
+        <div className="trace-publisher-row"><label><span>Topic</span><input value={publisherTopic} onChange={(event) => { setManualReplyMode(undefined); setPublisherTopic(event.target.value) }} placeholder="thing/product/{sn}/services" /></label><div className="segmented"><button type="button" className={publisherQos === 0 ? 'active' : ''} onClick={() => setPublisherQos(0)}>Q0</button><button type="button" className={publisherQos === 1 ? 'active' : ''} onClick={() => setPublisherQos(1)}>Q1</button><button type="button" className={publisherQos === 2 ? 'active' : ''} onClick={() => setPublisherQos(2)}>Q2</button></div><label className="check-field"><input type="checkbox" checked={publisherRetain} onChange={(event) => setPublisherRetain(event.target.checked)} /><span>Retain</span></label><button type="button" className="button primary compact" disabled={status !== 'connected' || busy || sending} onClick={() => void send()}>{sending ? '发布中' : '发送'}</button></div>
         <div className="trace-publisher-editor"><textarea value={publisherPayload} onChange={(event) => setPublisherPayload(event.target.value)} spellCheck={false} /><span>{publisherState === '已发布' && <Check size={13} />}{publisherState}</span></div>
       </section>
     </div>
