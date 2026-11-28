@@ -42,7 +42,10 @@ export class MqttConnectionManager {
   private readonly operationQueues = new Map<string, Promise<void>>()
   private readonly runtimes = new Map<string, MqttConnectionRuntime>()
 
-  constructor(private readonly eventSink: EventSink) {}
+  constructor(
+    private readonly eventSink: EventSink,
+    private readonly beforeDisconnect?: (profileId: string) => Promise<void>,
+  ) {}
 
   getRuntime(): MqttConnectionRuntime[] {
     return [...this.runtimes.values()].map((runtime) => ({ ...runtime }))
@@ -120,6 +123,7 @@ export class MqttConnectionManager {
   }
 
   private async disconnectCurrent(profileId: string): Promise<OperationResult> {
+    if (this.beforeDisconnect) await this.beforeDisconnect(profileId)
     const active = this.connections.get(profileId)
     if (!active) return { ok: true }
     this.connections.delete(profileId)

@@ -5,6 +5,7 @@ import type {
   ConnectionProfile,
   DeviceArchive,
   DjiDesktopApi,
+  DrcSnapshot,
   ExportMessageOptions,
   FirmwareUploadProgress,
   FirmwareUploadRequest,
@@ -30,6 +31,15 @@ import type {
 } from '../shared/contracts'
 
 const api: DjiDesktopApi = {
+  drc: {
+    runtime: () => ipcRenderer.invoke(IPC_CHANNELS.drcRuntime),
+    simulate: (request) => ipcRenderer.invoke(IPC_CHANNELS.drcSimulate, request),
+    onState: (listener) => {
+      const handler = (_event: Electron.IpcRendererEvent, state: DrcSnapshot) => listener(state)
+      ipcRenderer.on(IPC_CHANNELS.drcState, handler)
+      return () => ipcRenderer.removeListener(IPC_CHANNELS.drcState, handler)
+    },
+  },
   profiles: {
     list: () => ipcRenderer.invoke(IPC_CHANNELS.profilesList),
     resolve: (profileId: string) => ipcRenderer.invoke(IPC_CHANNELS.profilesResolve, profileId),

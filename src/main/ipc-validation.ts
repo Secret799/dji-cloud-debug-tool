@@ -5,6 +5,7 @@ import type {
   DeviceArchiveCamera,
   DeviceArchiveVideo,
   DjiDevice,
+  DrcSimulationRequest,
   FirmwareUploadRequest,
   MapLayerKind,
   MapTileSource,
@@ -142,6 +143,26 @@ const requireSerializedSize = (value: unknown, label: string, maxBytes: number):
 
 export const validateProfileId = (value: unknown): string =>
   requireString(value, 'Profile ID', { maxBytes: MAX_PROFILE_ID_BYTES }).trim()
+
+export const validateDrcSimulation = (value: unknown): DrcSimulationRequest => {
+  const request = requireRecord(value, 'DRC 模拟请求')
+  if (Object.getPrototypeOf(request) !== Object.prototype && Object.getPrototypeOf(request) !== null) {
+    throw new IpcValidationError('DRC 模拟请求格式无效')
+  }
+  const action = request.action
+  if (action === 'start') {
+    requireOnlyKeys(request, ['action', 'profileId', 'brokerProfileId', 'gatewaySn'], 'DRC 模拟请求')
+    const gatewaySn = requireString(request.gatewaySn, '机场 SN', { maxBytes: 128 })
+    if (!/^[A-Za-z0-9_-]+$/.test(gatewaySn)) throw new IpcValidationError('机场 SN 格式无效')
+    return { action, gatewaySn, profileId: validateProfileId(request.profileId), brokerProfileId: validateProfileId(request.brokerProfileId) }
+  }
+  requireOnlyKeys(request, action === 'renew' ? ['action', 'sessionId', 'version'] : ['action', 'sessionId'], 'DRC 模拟请求')
+  const sessionId = requireString(request.sessionId, '会话 ID', { maxBytes: 36 })
+  if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(sessionId)) throw new IpcValidationError('会话 ID 格式无效')
+  if (action === 'renew') return { action, sessionId, version: requireInteger(request.version, '租约版本', 0, Number.MAX_SAFE_INTEGER) }
+  if (action === 'arm' || action === 'exit' || action === 'pause' || action === 'stop' || action === 'landing') return { action, sessionId }
+  throw new IpcValidationError('DRC 模拟动作无效')
+}
 
 const validateArchiveVideo = (value: unknown): DeviceArchiveVideo => {
   const video = requireRecord(value, '档案视频源')

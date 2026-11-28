@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('electron', () => ({
   app: {
     setName: vi.fn(),
+    requestSingleInstanceLock: vi.fn(() => true),
     isPackaged: false,
     getPath: () => '/tmp/dji-cloud-studio-unit-test',
     whenReady: () => new Promise(() => undefined),
@@ -23,8 +24,13 @@ vi.mock('electron', () => ({
   shell: { openExternal: vi.fn() },
 }))
 
+import { app } from 'electron'
 import type { MapTileSource } from '../shared/contracts'
 import { mapProbeErrorMessage, probeMapTileSource } from './index'
+
+it('requests the Electron single-instance lock during startup', () => {
+  expect(app.requestSingleInstanceLock).toHaveBeenCalledOnce()
+})
 
 const probeSource = (patch: Partial<MapTileSource>): MapTileSource => ({
   id: 'source-1',

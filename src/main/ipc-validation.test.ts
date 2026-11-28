@@ -4,6 +4,7 @@ import { MAX_EXPORT_RECORDS, MAX_MQTT_PAYLOAD_BYTES } from '../shared/limits'
 import {
   validateConnectionProfile,
   validateDeviceArchives,
+  validateDrcSimulation,
   validateExportMessageOptions,
   validateFirmwareUploadRequest,
   validateMapTileSource,
@@ -61,6 +62,17 @@ const createRecord = (id: string): MqttMessageRecord => ({
 })
 
 describe('IPC validation', () => {
+  it('validates DRC simulation requests without accepting broker URLs, credentials or raw frames', () => {
+    const start = { action: 'start', profileId: 'main', brokerProfileId: 'broker', gatewaySn: 'DOCK-1' }
+    const renew = { action: 'renew', sessionId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', version: 1 }
+    expect(validateDrcSimulation(start)).toEqual(start)
+    expect(validateDrcSimulation(renew)).toEqual(renew)
+    for (const invalid of [{ ...start, url: 'example.invalid' }, { ...start, credential: 'fixture' },
+      { ...start, gatewaySn: 'DOCK/#' }, { ...renew, version: Infinity }, { ...renew, version: 1.5 },
+      { ...renew, sessionId: 'other' }, { ...renew, payload: {} }, [], Object.create(start)]) {
+      expect(() => validateDrcSimulation(invalid)).toThrow()
+    }
+  })
   it.each(['thing/product/DOCK-1/drc/down', 'custom/drc/down', '  thing/product/DOCK-1/drc/down  '])(
     'rejects generic MQTT publication to %s', (topic) => {
       expect(() => validatePublishRequest({ profileId: 'profile-1', topic, payload: '{}', qos: 0, retain: false }))

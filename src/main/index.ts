@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, net, powerMonitor, protocol, shell } from 'electron'
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -9,6 +9,7 @@ import { parseTelemetryLayoutConfig } from '../shared/telemetry-layout'
 import {
   validateConnectionProfile,
   validateDeviceArchives,
+  validateDrcSimulation,
   validateExportMessageOptions,
   validateFirmwareUploadRequest,
   validateMapTileSource,
@@ -51,6 +52,8 @@ import {
 import { mapTileUserAgent } from './map-tile-user-agent'
 import { LEGACY_APP_NAME, migrateLegacyUserData } from './legacy-user-data'
 import { MqttConnectionManager } from './mqtt-manager'
+import { DrcSession } from './drc-session'
+import { beginSimulation, simulationBroker } from './drc-simulation'
 import { ProfileStore } from './profile-store'
 import { MediaServerStore } from './media-server-store'
 import { MediaServerManager } from './media-server-manager'
@@ -81,6 +84,9 @@ protocol.registerSchemesAsPrivileged([
 ])
 
 app.setName(PRODUCT_NAME)
+const hasInstanceLock = app.requestSingleInstanceLock()
+if (!hasInstanceLock) app.quit()
+const drcSimulationEnabled = !app.isPackaged && process.env.DJI_STUDIO_ENABLE_DRC_SIMULATION === '1'
 
 let mainWindow: BrowserWindow | null = null
 let profileStore: ProfileStore
@@ -102,6 +108,15 @@ let mapTileProtocolHandler: MapTileProtocolHandler
 let trustedRendererUrl: string | null = null
 let quitCleanupStarted = false
 let quitCleanupComplete = false
+let screenLocked = false
+let suspended = false
+const drcWindowFocused = (): boolean => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()
+  && mainWindow.isVisible() && !mainWindow.isMinimized() && !screenLocked && !suspended && !quitCleanupStarted)
+const drcSession = new DrcSession((state) => {
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send(IPC_CHANNELS.drcState, state)
+  }
+}, undefined, drcWindowFocused)
 
 const assertTrustedRenderer = (event: Electron.IpcMainInvokeEvent): void => {
   const expectedFrame = mainWindow?.webContents.mainFrame
@@ -266,12 +281,21 @@ const createWindow = (): void => {
   window.once('ready-to-show', () => {
     if (!window.isDestroyed()) window.show()
   })
+  const pauseDrc = () => { if (mainWindow === window) drcSession.pause('窗口离开前台', true) }
+  window.on('blur', pauseDrc)
+  window.on('hide', pauseDrc)
+  window.on('minimize', pauseDrc)
+  window.on('focus', () => { if (drcWindowFocused()) drcSession.foreground() })
+  window.on('close', () => { if (mainWindow === window) void drcSession.stop('窗口正在关闭') })
+  window.webContents.on('render-process-gone', () => {
+    if (mainWindow === window) void drcSession.stop('渲染进程已退出')
+  })
   window.on('closed', () => {
-    if (mainWindow === window) {
-      mainWindow = null
-      trustedRendererUrl = null
-    }
-    void mqttManager?.disconnectAll().catch((error) => {
+    if (mainWindow !== window) return
+    const stopping = drcSession.stop('窗口已关闭')
+    mainWindow = null
+    trustedRendererUrl = null
+    void stopping.then(() => mqttManager?.disconnectAll()).catch((error) => {
       console.warn('Unable to disconnect MQTT connections after window close:', error)
     })
     void mediaServerManager?.stopLocal().catch((error) => {
@@ -304,6 +328,34 @@ const createWindow = (): void => {
 }
 
 const registerIpc = (): void => {
+  handleTrusted(IPC_CHANNELS.drcRuntime, () => drcSession.snapshot())
+  handleTrusted(IPC_CHANNELS.drcSimulate, async (event, raw: unknown): Promise<OperationResult> => {
+    if (!drcSimulationEnabled) return { ok: false, error: 'DRC 模拟默认关闭' }
+    try {
+      const request = validateDrcSimulation(raw)
+      if (request.action === 'start') {
+        const profiles = await profileStore.list()
+        const selected = profiles.find(profile => profile.id === request.profileId)
+        const broker = profiles.find(profile => profile.id === request.brokerProfileId)
+        if (!broker || !selected?.devices.some(device => device.sn === request.gatewaySn && device.type === 'dock' && device.enabled !== false)) {
+          return { ok: false, error: '未找到保存的机场或 Broker' }
+        }
+        simulationBroker(broker, profiles.map(profile => profile.clientId))
+        if (!drcWindowFocused() || event.sender !== mainWindow?.webContents) return { ok: false, error: '窗口不在前台' }
+        const epoch = mqttManager.getRuntime().find(runtime => runtime.profileId === selected.id)?.epoch ?? 0
+        return beginSimulation(drcSession, { profileId: selected.id, gatewaySn: request.gatewaySn, epoch })
+          ? { ok: true } : { ok: false, error: '已有会话或正在恢复 WebDAV' }
+      }
+      if (drcSession.snapshot().sessionId !== request.sessionId) return { ok: false, error: 'DRC 会话已变化' }
+      if (request.action === 'exit') { await drcSession.stop('主动退出'); return { ok: true } }
+      if (request.action === 'pause') { drcSession.pause('主动停止'); return { ok: true } }
+      if (request.action === 'arm') return { ok: drcSession.arm(request.sessionId) }
+      if (request.action === 'renew') return { ok: drcSession.renew(request.sessionId, request.version) }
+      return { ok: drcSession.emergency(request.sessionId, request.action) !== undefined }
+    } catch {
+      return { ok: false, error: 'DRC 模拟请求无效；Broker 只支持 TCP 或 TLS 的 MQTT' }
+    }
+  })
   handleTrusted(IPC_CHANNELS.profilesList, () => profileStore.list())
   handleTrusted(IPC_CHANNELS.profilesResolve, (_event, rawProfileId: unknown) => {
     return profileStore.resolve(validateProfileId(rawProfileId))
@@ -354,7 +406,9 @@ const registerIpc = (): void => {
   })
   handleTrusted(IPC_CHANNELS.mqttPublish, async (_event, rawRequest: unknown) => {
     try {
-      return await mqttManager.publish(validatePublishRequest(rawRequest))
+      const request = validatePublishRequest(rawRequest)
+      if (drcSession.blocksPublish(request.topic, request.payload)) return { ok: false, error: '活跃 DRC 会话不允许通用退出指令' }
+      return await mqttManager.publish(request)
     } catch (error) {
       return operationFailure(error)
     }
@@ -658,14 +712,14 @@ const registerIpc = (): void => {
     webDavBackupManager.notifyLocalChange(validateWebDavSyncRequest(rawRequest))
   })
   handleTrusted(IPC_CHANNELS.webdavRestore, (_event, rawVersionId: unknown) =>
-    webDavBackupManager.restore(validateWebDavVersionId(rawVersionId)),
+    drcSession.restore(() => webDavBackupManager.restore(validateWebDavVersionId(rawVersionId))),
   )
   handleTrusted(IPC_CHANNELS.webdavRemoveVersion, (_event, rawVersionId: unknown) =>
     webDavBackupManager.removeVersion(validateWebDavVersionId(rawVersionId)),
   )
 }
 
-app.whenReady().then(async () => {
+if (hasInstanceLock) void app.whenReady().then(async () => {
   if (process.platform === 'darwin' && developmentIconPath) {
     app.dock?.setIcon(developmentIconPath)
   }
@@ -687,10 +741,15 @@ app.whenReady().then(async () => {
 
   profileStore = new ProfileStore()
   mqttManager = new MqttConnectionManager((event) => {
+    if (event.type === 'status') drcSession.connectionChanged(event.profileId, event.epoch, event.status === 'connected')
+    if (event.type === 'message' && event.message.direction === 'in' && event.message.topic.endsWith('/events')) {
+      const runtime = mqttManager.getRuntime().find(item => item.profileId === event.profileId)
+      if (runtime?.status === 'connected') drcSession.observeEvent(event.profileId, runtime.epoch, event.message)
+    }
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send(IPC_CHANNELS.runtimeEvent, event)
     }
-  })
+  }, (profileId) => drcSession.beforeDisconnect(profileId))
   mediaServerStore = new MediaServerStore()
   mediaServerManager = new MediaServerManager(mediaServerStore, (runtime) => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC_CHANNELS.mediaRuntimeEvent, runtime)
@@ -721,6 +780,7 @@ app.whenReady().then(async () => {
     mediaServerStore,
     objectStorageStore,
     async (profileIds) => {
+      drcSession.assertRestoreAllowed()
       await Promise.all(profileIds.map((profileId) => mqttManager.disconnect(profileId)))
     },
     (syncEvent) => {
@@ -738,10 +798,20 @@ app.whenReady().then(async () => {
   registerMapTileProtocol(mapTileProtocolHandler)
   registerIpc()
   createWindow()
+  powerMonitor.on('lock-screen', () => { screenLocked = true; drcSession.pause('系统锁屏', true) })
+  powerMonitor.on('suspend', () => { suspended = true; void drcSession.stop('系统休眠') })
+  powerMonitor.on('unlock-screen', () => { screenLocked = false; if (drcWindowFocused()) drcSession.foreground() })
+  powerMonitor.on('resume', () => { suspended = false; if (drcWindowFocused()) drcSession.foreground() })
   setTimeout(() => void appUpdateManager.check(), 5_000)
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
+  })
+  app.on('second-instance', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
   })
 })
 
@@ -750,14 +820,15 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', (event) => {
-  if (quitCleanupComplete) return
+  if (!hasInstanceLock || quitCleanupComplete) return
   event.preventDefault()
   if (quitCleanupStarted) return
   quitCleanupStarted = true
 
+  const stopping = drcSession.stop('应用正在退出')
   const cleanup = Promise.all([
     webDavBackupManager ? webDavBackupManager.flushPending() : Promise.resolve(),
-    mqttManager ? mqttManager.disconnectAll() : Promise.resolve(),
+    stopping.then(() => mqttManager?.disconnectAll()),
     mediaServerManager ? mediaServerManager.stopLocal().then(() => undefined) : Promise.resolve(),
     rtmpRelayManager ? rtmpRelayManager.close() : Promise.resolve(),
     speakerAudioUploadManager ? speakerAudioUploadManager.dispose() : Promise.resolve(),
