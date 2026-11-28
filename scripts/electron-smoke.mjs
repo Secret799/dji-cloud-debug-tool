@@ -1082,6 +1082,13 @@ try {
   if (traceTabIndex < 0 || deviceTabLabels.includes('历史') || deviceTabLabels.includes('消息')) {
     errors.push(`overview: device workbench should expose only the trace tab (${JSON.stringify(deviceTabLabels)})`)
   }
+  const waylineTab = window.locator('.device-tabs button').filter({ hasText: '航线' })
+  await waylineTab.click()
+  const flightId = window.getByLabel(/flight_id/)
+  await flightId.fill('smoke-wayline-draft')
+  await window.getByRole('button', { name: '固件升级', exact: true }).click()
+  await waylineTab.click()
+  if (await flightId.inputValue() !== 'smoke-wayline-draft') errors.push('wayline: draft lost on tab change')
   await window.getByRole('button', { name: '固件升级', exact: true }).click()
   await window.locator('.firmware-workspace').waitFor({ state: 'visible' })
   if (await window.locator('.firmware-file-picker').count() !== 1) {
