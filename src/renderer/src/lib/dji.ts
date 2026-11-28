@@ -120,12 +120,13 @@ export interface GatewayCapabilities {
   deviceControl: boolean
   payload: boolean
   remoteLogs: boolean
+  wayline: boolean
   firmwareUpgrade: boolean
 }
 
 const GATEWAY_CAPABILITIES: Readonly<Record<DeviceProvider, GatewayCapabilities>> = Object.freeze({
-  dji: Object.freeze({ deviceControl: true, payload: true, remoteLogs: true, firmwareUpgrade: true }),
-  superdock: Object.freeze({ deviceControl: true, payload: true, remoteLogs: false, firmwareUpgrade: false }),
+  dji: Object.freeze({ deviceControl: true, payload: true, remoteLogs: true, firmwareUpgrade: true, wayline: true }),
+  superdock: Object.freeze({ deviceControl: true, payload: true, remoteLogs: false, firmwareUpgrade: false, wayline: false }),
 })
 
 const UNKNOWN_GATEWAY_CAPABILITIES: GatewayCapabilities = Object.freeze({
@@ -133,6 +134,7 @@ const UNKNOWN_GATEWAY_CAPABILITIES: GatewayCapabilities = Object.freeze({
   payload: false,
   remoteLogs: false,
   firmwareUpgrade: false,
+  wayline: false,
 })
 
 export const gatewayCapabilitiesForProvider = (provider: DeviceProvider | undefined): GatewayCapabilities =>
