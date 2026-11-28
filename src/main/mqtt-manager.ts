@@ -9,8 +9,9 @@ import type {
   OperationResult,
   PublishRequest,
 } from '../shared/contracts'
-import { mqttJsonMethod } from '../shared/drc-guard'
+import { resolveDeviceProvider } from '../shared/device-provider'
 import { MAX_MQTT_PAYLOAD_BYTES } from '../shared/limits'
+import { isDrcTelemetryMethod, MAX_DRC_UP_BYTES, parseDrcUplink, type DrcTelemetrySource } from './drc-telemetry'
 import { redactMqttMessageRecord } from './mqtt-message-redaction'
 
 interface ActiveConnection {
@@ -19,6 +20,7 @@ interface ActiveConnection {
   generation: string
   pendingPublications: Set<(result: OperationResult) => void>
   resetting: boolean
+  telemetryDocks: Map<string, DrcTelemetrySource['dockModel']>
   restartTimer?: ReturnType<typeof setTimeout>
 }
 
@@ -28,9 +30,6 @@ const errorMessage = (error: unknown): string => (error instanceof Error ? error
 const DISCONNECT_TIMEOUT_MS = 5_000
 const PUBLISH_TIMEOUT_MS = 10_000
 const reasonCodes = ReasonCodes as Record<number, string | undefined>
-const HIGH_FREQUENCY_DRC_UP_METHODS = new Set([
-  'osd_info_push', 'hsi_info_push', 'delay_info_push', 'heart_beat', 'drc_drone_state_push',
-])
 
 const rejectionMessage = (operation: string, code: number): string => {
   const reason = reasonCodes[code] || 'Unknown reason'
@@ -45,6 +44,7 @@ export class MqttConnectionManager {
   constructor(
     private readonly eventSink: EventSink,
     private readonly beforeDisconnect?: (profileId: string) => Promise<void>,
+    private readonly onDrcTelemetry?: (source: DrcTelemetrySource, payload: Buffer, parsed: unknown) => void,
   ) {}
 
   getRuntime(): MqttConnectionRuntime[] {
@@ -64,7 +64,12 @@ export class MqttConnectionManager {
       const url = this.buildUrl(profile)
       const client = mqtt.connect(url, options)
       const generation = crypto.randomUUID()
-      const active: ActiveConnection = { profile, client, generation, pendingPublications: new Set(), resetting: false }
+      const telemetryDocks = new Map<string, DrcTelemetrySource['dockModel']>()
+      for (const device of profile.devices) {
+        if (device.type === 'dock' && device.enabled !== false && resolveDeviceProvider(device) === 'dji'
+          && (device.dockModel === 'dock2' || device.dockModel === 'dock3')) telemetryDocks.set(device.sn, device.dockModel)
+      }
+      const active: ActiveConnection = { profile, client, generation, pendingPublications: new Set(), resetting: false, telemetryDocks }
       this.connections.set(profile.id, active)
 
       client.on('connect', () => this.isCurrent(profile.id, generation) && !active.resetting && this.emitStatus(profile.id, 'connected'))
@@ -88,8 +93,24 @@ export class MqttConnectionManager {
           void this.disconnect(profile.id)
           return
         }
+        const drcUp = topic.endsWith('/drc/up')
+        if (drcUp && payload.byteLength > MAX_DRC_UP_BYTES) return
         const text = payload.toString('utf8')
-        if (topic.endsWith('/drc/up') && HIGH_FREQUENCY_DRC_UP_METHODS.has(mqttJsonMethod(text))) return
+        if (drcUp) {
+          const parsed = parseDrcUplink(text)
+          const raw = (parsed as { method?: unknown } | undefined)?.method
+          const method = typeof raw === 'string' ? raw.trim() : undefined
+          if (isDrcTelemetryMethod(method)) {
+            const gatewaySn = /^thing\/product\/([A-Za-z0-9_-]{1,128})\/drc\/up$/.exec(topic)?.[1]
+            const dockModel = gatewaySn ? active.telemetryDocks.get(gatewaySn) : undefined
+            const runtime = this.runtimes.get(profile.id)
+            if (gatewaySn && dockModel && !packet.retain && runtime?.status === 'connected') {
+              this.onDrcTelemetry?.({ profileId: profile.id, gatewaySn, epoch: runtime.epoch, dockModel }, payload, parsed)
+            }
+            return
+          }
+          if (method === 'heart_beat') return
+        }
         const properties = packet.properties ? JSON.parse(JSON.stringify(packet.properties)) : undefined
         this.eventSink({
           type: 'message',

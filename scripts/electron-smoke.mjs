@@ -45,6 +45,14 @@ try {
     errors.push('drc: simulation IPC must fail closed by default')
   }
 
+  const drcSubscription = await window.evaluate(() => {
+    const unsubscribe = window.djiApi.drc.onTelemetry(() => undefined)
+    if (typeof unsubscribe !== 'function') return false
+    unsubscribe()
+    return true
+  })
+  if (!drcSubscription) errors.push('drc: telemetry listener must return an unsubscribe function')
+
   const browserWindow = await electronApp.browserWindow(window)
   await browserWindow.evaluate((instance) => instance.setContentSize(1024, 680))
   await window.waitForFunction(

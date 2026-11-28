@@ -127,7 +127,7 @@ export const buildCloudResponderAction = (
   record: MqttMessageRecord,
   options: CloudResponderOptions = {},
 ): CloudResponderAction | undefined => {
-  if (record.direction !== 'in') return undefined
+  if (record.direction !== 'in' || record.handledByMain === true) return undefined
   const parts = topicParts(record.topic)
   if (!parts) return undefined
 

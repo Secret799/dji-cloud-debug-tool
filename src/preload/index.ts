@@ -6,6 +6,7 @@ import type {
   DeviceArchive,
   DjiDesktopApi,
   DrcSnapshot,
+  DrcTelemetryBatch,
   ExportMessageOptions,
   FirmwareUploadProgress,
   FirmwareUploadRequest,
@@ -38,6 +39,11 @@ const api: DjiDesktopApi = {
       const handler = (_event: Electron.IpcRendererEvent, state: DrcSnapshot) => listener(state)
       ipcRenderer.on(IPC_CHANNELS.drcState, handler)
       return () => ipcRenderer.removeListener(IPC_CHANNELS.drcState, handler)
+    },
+    onTelemetry: (listener) => {
+      const handler = (_event: Electron.IpcRendererEvent, batch: DrcTelemetryBatch[]) => listener(batch)
+      ipcRenderer.on(IPC_CHANNELS.drcTelemetry, handler)
+      return () => ipcRenderer.removeListener(IPC_CHANNELS.drcTelemetry, handler)
     },
   },
   profiles: {
