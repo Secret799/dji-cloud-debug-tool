@@ -845,6 +845,22 @@ describe('DJI protocol helpers', () => {
     })
   })
 
+  it('correlates device requests with outbound request replies', () => {
+    const records = [
+      { id: 'request', profileId: 'p', direction: 'in', topic: 'thing/product/D1/requests', payload: JSON.stringify({ tid: 'request-tid', bid: 'request-bid', method: 'config', data: {} }), qos: 1, retain: false, timestamp: 100, size: 1 },
+      { id: 'reply', profileId: 'p', direction: 'out', topic: 'thing/product/D1/requests_reply', payload: JSON.stringify({ tid: 'request-tid', bid: 'request-bid', method: 'config', data: { result: 0 } }), qos: 1, retain: false, timestamp: 150, size: 1 },
+    ] as MqttMessageRecord[]
+    expect(commandTransactions(records, 200)[0]).toMatchObject({ method: 'config', status: 'success', request: { id: 'request' }, response: { id: 'reply' } })
+  })
+
+  it('correlates device status with outbound status replies', () => {
+    const records = [
+      { id: 'status', profileId: 'p', direction: 'in', topic: 'sys/product/D1/status', payload: JSON.stringify({ tid: 'status-tid', method: 'update_topo', data: {} }), qos: 1, retain: false, timestamp: 100, size: 1 },
+      { id: 'reply', profileId: 'p', direction: 'out', topic: 'sys/product/D1/status_reply', payload: JSON.stringify({ tid: 'status-tid', method: 'update_topo', data: { result: 0 } }), qos: 1, retain: false, timestamp: 150, size: 1 },
+    ] as MqttMessageRecord[]
+    expect(commandTransactions(records, 200)[0]).toMatchObject({ method: 'update_topo', status: 'success', request: { id: 'status' }, response: { id: 'reply' } })
+  })
+
   it('treats a data-bearing service reply without a result code as successful', () => {
     const records = [
       {

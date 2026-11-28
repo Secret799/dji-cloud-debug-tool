@@ -558,13 +558,13 @@ try {
     }
     const eventsWorkbenchTab = window.locator('.device-tabs button').filter({ hasText: '事件' })
     await window.waitForFunction(
-      () => document.querySelector('.device-tabs button:nth-child(2) small')?.textContent === '5',
+      () => document.querySelector('.device-tabs button:nth-child(2) small')?.textContent === '7',
     )
     await eventsWorkbenchTab.click()
     await window.locator('.event-workspace').waitFor({ state: 'visible' })
     const eventTypes = window.locator('.event-type-list button')
-    if (await eventTypes.count() !== 1) {
-      errors.push('events: HMS should be the only event type for now')
+    if (await eventTypes.filter({ hasText: 'drc_status_notify' }).locator('small').innerText() !== '2') {
+      errors.push('events: two non-HMS reports should be grouped by method')
     }
     const hmsEventType = eventTypes.filter({ hasText: '设备告警' })
     if (await hmsEventType.locator('small').innerText() !== '5') {
