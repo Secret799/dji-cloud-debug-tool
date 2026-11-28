@@ -107,6 +107,7 @@ import { CommandCenter } from './CommandCenter'
 import { DeviceTrace, type TraceFocus } from './DeviceTrace'
 import { RemoteLogCenter } from './RemoteLogCenter'
 import { FirmwareUpgradeCenter } from './FirmwareUpgradeCenter'
+import { WaylineTaskCenter } from './WaylineTaskCenter'
 import { ErrorCodeCard } from '../components/ErrorCodeCard'
 import { PropertySetModal, type PropertySetTarget } from '../components/PropertySetModal'
 import { SpeakerControl } from '../components/SpeakerControl'
@@ -569,7 +570,7 @@ export function CommandHistory({
   )
 }
 
-type WorkbenchTab = 'remote' | 'payload' | 'events' | 'logs' | 'firmware' | 'trace' | 'commands'
+type WorkbenchTab = 'remote' | 'payload' | 'events' | 'logs' | 'firmware' | 'wayline' | 'trace' | 'commands'
 
 const deviceTypeCopy = {
   dock: { label: '机场', model: 'DJI Dock', icon: RadioTower },
@@ -1690,6 +1691,7 @@ export function Overview({
     { id: 'trace', label: '报文', icon: MessagesSquare, count: deviceRecords.length },
     { id: 'logs', label: '远程日志', icon: FileArchive },
     { id: 'firmware', label: '固件升级', icon: Package },
+    { id: 'wayline', label: '航线', icon: Plane },
   ]
   const configuredTabs = configured
     ? tabs.filter((tab) => (
@@ -1697,8 +1699,9 @@ export function Overview({
         && (tab.id !== 'payload' || gatewayCapabilities.payload)
         && (tab.id !== 'logs' || supportsRemoteLogs)
         && (tab.id !== 'firmware' || supportsFirmwareUpgrade)
+        && (tab.id !== 'wayline' || deviceType === 'dock' && gatewayCapabilities.wayline)
       ))
-    : tabs.filter((tab) => tab.id !== 'commands' && tab.id !== 'payload' && tab.id !== 'logs' && tab.id !== 'firmware')
+    : tabs.filter((tab) => tab.id !== 'commands' && tab.id !== 'payload' && tab.id !== 'logs' && tab.id !== 'firmware' && tab.id !== 'wayline')
   const visibleTabs = deviceType === 'aircraft'
     ? configuredTabs.filter((tab) => tab.id === 'remote' || tab.id === 'trace')
     : deviceType === 'dock'
@@ -2437,6 +2440,21 @@ export function Overview({
                 onNotify={onNotify}
               />
             </div>
+          )}
+          {configured && gatewayCapabilities.wayline && deviceType === 'dock' && onService && onSelectObjectStorage && onOpenOssManager && (
+            <section hidden={activeWorkbenchTab !== 'wayline'}><WaylineTaskCenter key={deviceSn} dock3={usesDock3Metadata}
+              profile={profile}
+              gatewaySn={deviceSn}
+              status={status}
+              busy={busy}
+              objectStorageProfiles={objectStorageProfiles}
+              activeObjectStorageId={activeObjectStorageId}
+              onSelectObjectStorage={onSelectObjectStorage}
+              onOpenOssManager={onOpenOssManager}
+              onService={onService}
+              onNotify={onNotify}
+              records={records}
+            /></section>
           )}
         </div>
       </section>

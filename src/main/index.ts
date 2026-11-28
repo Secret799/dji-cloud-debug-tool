@@ -594,7 +594,7 @@ const registerIpc = (): void => {
         title: '选择本地固件包',
         properties: ['openFile'],
         filters: [
-          { name: '固件包', extensions: ['zip', 'bin', 'tar', 'gz', 'tgz', 'pkg'] },
+          { name: '固件包或航线 KMZ', extensions: ['zip', 'bin', 'tar', 'gz', 'tgz', 'pkg', 'kmz'] },
           { name: '所有文件', extensions: ['*'] },
         ],
       })

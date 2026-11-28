@@ -302,6 +302,7 @@ describe('DJI protocol helpers', () => {
       payload: true,
       remoteLogs: false,
       firmwareUpgrade: false,
+      wayline: false,
     })
     expect(gatewayCapabilitiesForProvider(undefined)).toMatchObject({
       deviceControl: false,
