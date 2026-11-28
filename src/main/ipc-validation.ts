@@ -26,6 +26,7 @@ import type {
   WebDavSyncRequest,
   WhepOfferRequest,
 } from '../shared/contracts'
+import { genericServiceRestriction, mqttJsonMethod } from '../shared/drc-guard'
 import {
   MAX_EXPORT_BYTES,
   MAX_EXPORT_RECORDS,
@@ -950,11 +951,16 @@ export const validatePublishRequest = (value: unknown): PublishRequest => {
   const request = requireRecord(value, '发布请求')
   const profileId = validateProfileId(request.profileId)
   const topic = validateTopic(request.topic, '发布 Topic')
+  if (topic.endsWith('/drc/down')) throw new IpcValidationError('不能通过通用发布发送 DRC 下行报文')
   const payload = requireString(request.payload, '发布 Payload', {
     allowEmpty: true,
     allowNullCharacter: true,
     maxBytes: MAX_MQTT_PAYLOAD_BYTES,
   })
+  if (topic.endsWith('/services')) {
+    const restriction = genericServiceRestriction(mqttJsonMethod(payload))
+    if (restriction) throw new IpcValidationError(restriction)
+  }
   const qos = validateQos(request.qos)
   const retain = requireBoolean(request.retain, 'Retain')
   return { profileId, topic, payload, qos, retain }

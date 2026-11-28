@@ -1398,8 +1398,11 @@ try {
     if (!activeFlightText.includes('已获取控制权') || !activeFlightText.includes('释放飞行控制权')) {
       errors.push(`commands: flight authority state did not unlock correctly (${JSON.stringify(activeFlightText)})`)
     }
-    if (await window.locator('.command-tile:not([disabled])').count() !== 4) {
+    if (await window.locator('.command-tile:not([disabled])').count() !== 3) {
       errors.push('commands: flight commands did not unlock after DRC authority')
+    }
+    if (!activeFlightText.includes('急停将在实时飞控面板提供') || await window.getByRole('button', { name: /紧急悬停/ }).count()) {
+      errors.push('commands: old services emergency stop was not replaced by the DRC panel notice')
     }
   }
   await inspectLayout('flight-control', [

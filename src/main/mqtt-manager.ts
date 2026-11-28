@@ -9,6 +9,7 @@ import type {
   OperationResult,
   PublishRequest,
 } from '../shared/contracts'
+import { mqttJsonMethod } from '../shared/drc-guard'
 import { MAX_MQTT_PAYLOAD_BYTES } from '../shared/limits'
 import { redactMqttMessageRecord } from './mqtt-message-redaction'
 
@@ -27,6 +28,9 @@ const errorMessage = (error: unknown): string => (error instanceof Error ? error
 const DISCONNECT_TIMEOUT_MS = 5_000
 const PUBLISH_TIMEOUT_MS = 10_000
 const reasonCodes = ReasonCodes as Record<number, string | undefined>
+const HIGH_FREQUENCY_DRC_UP_METHODS = new Set([
+  'osd_info_push', 'hsi_info_push', 'delay_info_push', 'heart_beat', 'drc_drone_state_push',
+])
 
 const rejectionMessage = (operation: string, code: number): string => {
   const reason = reasonCodes[code] || 'Unknown reason'
@@ -81,6 +85,8 @@ export class MqttConnectionManager {
           void this.disconnect(profile.id)
           return
         }
+        const text = payload.toString('utf8')
+        if (topic.endsWith('/drc/up') && HIGH_FREQUENCY_DRC_UP_METHODS.has(mqttJsonMethod(text))) return
         const properties = packet.properties ? JSON.parse(JSON.stringify(packet.properties)) : undefined
         this.eventSink({
           type: 'message',
@@ -90,7 +96,7 @@ export class MqttConnectionManager {
             profileId: profile.id,
             direction: 'in',
             topic,
-            payload: payload.toString('utf8'),
+            payload: text,
             qos: packet.qos,
             retain: packet.retain,
             duplicate: packet.dup,
@@ -365,8 +371,10 @@ export class MqttConnectionManager {
   }
 
   private emitStatus(profileId: string, status: ConnectionStatus, detail?: string): void {
-    const at = Math.max(Date.now(), (this.runtimes.get(profileId)?.at ?? 0) + 1)
-    const runtime = { profileId, status, detail, at }
+    const previous = this.runtimes.get(profileId)
+    const at = Math.max(Date.now(), (previous?.at ?? 0) + 1)
+    const epoch = (previous?.epoch ?? 0) + (status === 'connected' ? 1 : 0)
+    const runtime = { profileId, status, detail, at, epoch }
     this.runtimes.set(profileId, runtime)
     this.eventSink({ type: 'status', ...runtime })
   }

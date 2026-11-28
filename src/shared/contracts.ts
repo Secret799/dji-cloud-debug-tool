@@ -218,17 +218,12 @@ export interface MqttConnectionRuntime {
   profileId: string
   status: ConnectionStatus
   at: number
+  epoch: number
   detail?: string
 }
 
 export type MqttRuntimeEvent =
-  | {
-      type: 'status'
-      profileId: string
-      status: ConnectionStatus
-      at: number
-      detail?: string
-    }
+  | ({ type: 'status' } & MqttConnectionRuntime)
   | {
       type: 'message'
       profileId: string

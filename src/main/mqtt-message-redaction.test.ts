@@ -7,6 +7,18 @@ import {
 } from './mqtt-message-redaction'
 
 describe('MQTT message redaction', () => {
+  it('masks drc_mode_enter data.mqtt_broker.password without hiding broker settings', () => {
+    const broker = { address: 'broker.example:8883', enable_tls: true }
+    const payload = {
+      method: 'drc_mode_enter',
+      data: { mqtt_broker: { ...broker, ['password']: 'nested-test-value' } },
+    }
+    expect(JSON.parse(redactMqttPayload(JSON.stringify(payload)))).toEqual({
+      ...payload,
+      data: { mqtt_broker: { ...broker, password: REDACTED_MQTT_VALUE } },
+    })
+  })
+
   it('redacts nested credential fields while preserving non-sensitive JSON data', () => {
     const payload = JSON.stringify({
       method: 'fileupload_start',

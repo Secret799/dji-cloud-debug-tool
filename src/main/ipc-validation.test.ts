@@ -61,6 +61,22 @@ const createRecord = (id: string): MqttMessageRecord => ({
 })
 
 describe('IPC validation', () => {
+  it.each(['thing/product/DOCK-1/drc/down', 'custom/drc/down', '  thing/product/DOCK-1/drc/down  '])(
+    'rejects generic MQTT publication to %s', (topic) => {
+      expect(() => validatePublishRequest({ profileId: 'profile-1', topic, payload: '{}', qos: 0, retain: false }))
+        .toThrow('不能通过通用发布发送 DRC 下行报文')
+    },
+  )
+
+  it('rejects emergency stop and DRC entry on generic services but permits exit', () => {
+    const request = { profileId: 'profile-1', topic: 'thing/product/DOCK-1/services', qos: 1, retain: false }
+    expect(() => validatePublishRequest({ ...request, payload: '{"method":"drone_emergency_stop"}' }))
+      .toThrow('急停将在实时飞控面板提供')
+    expect(() => validatePublishRequest({ ...request, payload: '{"method":"drc_mode_enter"}' }))
+      .toThrow('不能通过通用发布进入 DRC')
+    expect(validatePublishRequest({ ...request, payload: '{"method":"drc_mode_exit"}' })).toMatchObject(request)
+  })
+
   it('accepts the transient clear-password field and an explicit empty session password', () => {
     expect(validateConnectionProfile(createProfile()).clearStoredPassword).toBe(true)
     expect(validateSessionPassword('')).toBe('')
