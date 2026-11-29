@@ -195,7 +195,7 @@ describe('DRC simulation session', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(session.snapshot().phase).toBe('entered')
     for (const [state] of emit.mock.calls) {
-      expect(Object.keys(state).sort()).toEqual(['armed', 'phase', 'reason', 'sessionId'])
+      expect(Object.keys(state).sort()).toEqual(['armed', 'gatewaySn', 'phase', 'profileId', 'reason', 'sessionId'])
     }
   })
 })

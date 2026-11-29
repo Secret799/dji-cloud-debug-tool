@@ -3,7 +3,7 @@ import { readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { IPC_CHANNELS } from '../shared/channels'
-import type { DrcPrepareEnterResult, MapTileProbeResult, MapTileSource, OperationResult } from '../shared/contracts'
+import type { DrcPrepareEnterResult, DrcRuntime, MapTileProbeResult, MapTileSource, OperationResult } from '../shared/contracts'
 import { TERRAIN_SOURCE_KINDS } from '../shared/contracts'
 import { parseTelemetryLayoutConfig } from '../shared/telemetry-layout'
 import {
@@ -375,7 +375,7 @@ const createWindow = (): void => {
 }
 
 const registerIpc = (): void => {
-  handleTrusted(IPC_CHANNELS.drcRuntime, () => drcSession.snapshot())
+  handleTrusted(IPC_CHANNELS.drcRuntime, (): DrcRuntime => ({ ...drcSession.snapshot(), linkEnabled: drcLinkEnabled }))
   // 模拟与真实链路共用同一套 IPC 校验、前台、机场锁、WebDAV 互斥与租约门禁；真实链路本轮不开放杆量。
   const handleDrc = (real: boolean) => async (event: Electron.IpcMainInvokeEvent, raw: unknown): Promise<OperationResult> => {
     if (!(real ? drcLinkEnabled : drcSimulationEnabled)) return { ok: false, error: real ? DRC_LINK_DISABLED : 'DRC 模拟默认关闭' }

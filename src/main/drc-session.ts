@@ -344,7 +344,11 @@ export class DrcSession {
 
   private setState(phase: DrcSnapshot['phase'], armed = false, reason?: string): void {
     const alert = this.current?.alert
-    this.state = { phase, armed, sessionId: this.current?.id, reason, ...(alert ? { alert } : {}) }
+    const target = this.current?.target
+    this.state = {
+      phase, armed, sessionId: this.current?.id, reason, ...(alert ? { alert } : {}),
+      ...(target ? { profileId: target.profileId, gatewaySn: target.gatewaySn } : {}),
+    }
     this.onChange(this.snapshot())
   }
 }

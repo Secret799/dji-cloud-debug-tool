@@ -230,6 +230,13 @@ export interface DrcSnapshot {
   reason?: string
   // 本会话内持续置顶的提示，例如遥控器接管或控制源变化。
   alert?: string
+  profileId?: string
+  gatewaySn?: string
+}
+
+// 初次载入时拉取：会话快照加真实 DRC 开关状态（开关只由主进程决定，渲染端仅用于显示）。
+export interface DrcRuntime extends DrcSnapshot {
+  linkEnabled: boolean
 }
 
 // 归一化杆量 [-1,1]；主进程再按签核限幅换算为官方通道值。
@@ -667,7 +674,7 @@ export interface SeiParserEvent {
 
 export interface DjiDesktopApi {
   drc: {
-    runtime: () => Promise<DrcSnapshot>
+    runtime: () => Promise<DrcRuntime>
     simulate: (request: DrcSimulationRequest) => Promise<OperationResult>
     prepareEnter: (request: DrcPrepareEnterRequest) => Promise<DrcPrepareEnterResult>
     enter: (confirmId: string) => Promise<OperationResult>
