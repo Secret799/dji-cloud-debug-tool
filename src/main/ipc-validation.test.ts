@@ -9,6 +9,7 @@ import {
   validateDrcPrepareEnter,
   validateDrcSimulation,
   validateFlyToPrepare,
+  validateFlyToStop,
   validateFlyToTaskId,
   validateExportMessageOptions,
   validateFirmwareUploadRequest,
@@ -114,15 +115,20 @@ describe('IPC validation', () => {
     expect(validateFlyToPrepare({ ...start, target: { latitude: 90, longitude: -180, height: 10_000 }, maxSpeed: 15 })).toMatchObject({ maxSpeed: 15 })
     const update = { ...start, kind: 'update', taskId: id }
     expect(validateFlyToPrepare(update)).toEqual(update)
-    expect(validateFlyToPrepare({ kind: 'stop', profileId: 'p', gatewaySn: 'DOCK-1', taskId: id })).toEqual({ kind: 'stop', profileId: 'p', gatewaySn: 'DOCK-1', taskId: id })
+    expect(() => validateFlyToPrepare({ kind: 'stop', profileId: 'p', gatewaySn: 'DOCK-1', taskId: id })).toThrow('指点飞行动作无效')
     for (const invalid of [
       { ...start, target: { ...start.target, latitude: 90.000001 } }, { ...start, target: { ...start.target, longitude: -180.1 } },
       { ...start, target: { ...start.target, height: 1.9 } }, { ...start, target: { ...start.target, height: 10_000.1 } },
       { ...start, target: { ...start.target, height: Number.NaN } }, { ...start, maxSpeed: 0 }, { ...start, maxSpeed: 16 }, { ...start, maxSpeed: 2.5 },
       { ...start, flyToId: id }, { ...start, topic: 'x' }, { ...start, target: [start.target] }, { ...start, target: { ...start.target, alt: 1 } },
-      { ...start, kind: 'takeoff' }, { ...update, taskId: 'other' }, { ...start, gatewaySn: 'DOCK/+' }, { kind: 'stop', profileId: 'p', gatewaySn: 'DOCK-1', taskId: id, data: {} },
+      { ...start, kind: 'takeoff' }, { ...update, taskId: 'other' }, { ...start, gatewaySn: 'DOCK/+' },
     ]) expect(() => validateFlyToPrepare(invalid)).toThrow()
     expect(validateFlyToTaskId(id)).toBe(id)
+    const stop = { profileId: 'p', gatewaySn: 'DOCK-1', taskId: id }
+    expect(validateFlyToStop(stop)).toEqual(stop)
+    for (const invalid of [{ ...stop, data: {} }, { ...stop, kind: 'stop' }, { ...stop, taskId: 'fly-1' }, { ...stop, gatewaySn: 'DOCK/#' }, [], Object.create(stop)]) {
+      expect(() => validateFlyToStop(invalid)).toThrow()
+    }
     expect(() => validateFlyToTaskId('fly-1')).toThrow()
   })
   it('accepts only an opaque UUID as the DRC confirm ID', () => {

@@ -4,6 +4,7 @@ import type { FlyToTarget, FlyToTaskSnapshot, MapCoordinateSystem } from '../../
 export interface FlyToDraft { latitude: number; longitude: number }
 
 export const FLYTO_DISABLED_REASON = '指点飞行默认关闭：仅开发版设置 DJI_STUDIO_ENABLE_DRC=1 后可用'
+export const FLYTO_CLOSE_NOTICE = '关闭桌面端不会结束正在执行的指点飞行'
 export const MAP_PICK_NOT_WGS84 = '底图为 GCJ-02/BD-09，点选位置不是 WGS84，不能用于指点飞行'
 
 // 只有 WGS84 底图上的地球坐标才能成为草稿；GCJ/BD 底图上点到的位置带偏移，且不做反解。
@@ -50,14 +51,22 @@ export const flyToStatusView = (task: FlyToTaskSnapshot) => {
   const [label, tone] = LABELS[task.status]
   const notes: string[] = []
   if (task.status === 'unknown') notes.push('不会自动结束；飞行器离开指令飞行状态后可解除跟踪')
-  if (task.stopRequested && !FLYTO_TERMINAL.has(task.status)) notes.push('已请求结束，等待进度确认')
+  if (task.stopPending && !FLYTO_TERMINAL.has(task.status)) notes.push('结束指令已下发，等待回执')
+  else if (task.stopRequested && !FLYTO_TERMINAL.has(task.status)) notes.push('已请求结束，等待进度确认')
   return {
     label, tone, notes,
     terminal: FLYTO_TERMINAL.has(task.status),
     canAmend: task.status === 'progress',
-    canStop: !FLYTO_TERMINAL.has(task.status) && task.status !== 'sending',
     canRelease: FLYTO_TERMINAL.has(task.status) || task.status === 'unknown',
   }
+}
+
+// 一键结束按钮始终显示，不可用时返回原因；设备、epoch 与机况仍由主进程在点击后复查。
+export const flyToStopBlocker = (task: FlyToTaskSnapshot): string | undefined => {
+  if (FLYTO_TERMINAL.has(task.status)) return '该指点飞行任务已结束'
+  if (task.status === 'sending') return '等待 fly_to_point 回执后才能结束'
+  if (task.stopPending) return '结束指令正在等待回执，不会重复下发'
+  return undefined
 }
 
 export const formatTarget = (target: FlyToTarget): string =>

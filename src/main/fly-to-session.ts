@@ -1,5 +1,5 @@
 import type {
-  ConnectionProfile, FlyToPrepareRequest, FlyToPrepareResult, FlyToSnapshot, FlyToSummary, FlyToTarget, FlyToTaskSnapshot,
+  ConnectionProfile, FlyToPrepareRequest, FlyToPrepareResult, FlyToSnapshot, FlyToStopRequest, FlyToSummary, FlyToTarget, FlyToTaskSnapshot,
   MqttMessageRecord, OperationResult, PublishRequest,
 } from '../shared/contracts'
 import { resolveDeviceProvider } from '../shared/device-provider'
@@ -53,7 +53,7 @@ interface Pending {
   senderId: number
   fingerprint: string
   request: FlyToPrepareRequest
-  target?: FlyToTarget
+  target: FlyToTarget
 }
 
 const fmt = (target: FlyToTarget) => `${target.latitude.toFixed(6)}, ${target.longitude.toFixed(6)} · 椭球高 ${target.height.toFixed(1)} m`
@@ -97,7 +97,7 @@ export class FlyToSession {
     if (!check.foreground) return { ok: false, error: '窗口不在前台' }
     const epoch = this.epoch(request.profileId)
     if (epoch === undefined) return { ok: false, error: '控制连接未就绪' }
-    const target = 'target' in request ? normalizeTarget(request.target) : undefined
+    const target = normalizeTarget(request.target)
     const denial = this.denial(request, target, epoch)
     if (denial) return { ok: false, error: denial }
     const id = crypto.randomUUID()
@@ -124,11 +124,44 @@ export class FlyToSession {
     if (denial) return { ok: false, error: denial }
     this.submitting = true
     try {
-      if (request.kind === 'start') return await this.start(request, target!, epoch)
-      return await this.amend(request, target, epoch)
+      if (request.kind === 'start') return await this.start(request, target, epoch)
+      return await this.update(request, target, epoch)
     } finally {
       this.submitting = false
     }
+  }
+
+  // 一键结束：不经两步确认，只针对本工具当前任务；复查机场、连接 epoch 与任务归属，同一时刻只有一条在途，从不自动重发。
+  async stop(request: FlyToStopRequest, check: Pick<FlyToCheck, 'profiles'>): Promise<OperationResult> {
+    const task = this.task
+    if (!task || task.id !== request.taskId || task.profileId !== request.profileId || task.gatewaySn !== request.gatewaySn) {
+      return { ok: false, error: '只能结束本工具发起的当前指点飞行任务' }
+    }
+    if (TERMINAL.has(task.status)) return { ok: false, error: '该指点飞行任务已结束' }
+    if (task.status === 'sending') return { ok: false, error: '等待 fly_to_point 回执后才能结束' }
+    if (task.stopPending) return { ok: false, error: '结束指令正在等待回执，不会重复下发' }
+    const profile = this.resolve(check.profiles, request)
+    if (typeof profile === 'string') return { ok: false, error: profile }
+    const epoch = this.epoch(task.profileId)
+    if (epoch === undefined || epoch !== task.epoch) return { ok: false, error: '控制连接已变化，无法确认任务归属，请由现场处置' }
+    const denial = flyToStopDenial({ now: this.now(), epoch, view: this.deps.aircraft(task.profileId, task.gatewaySn) })
+    if (denial) return { ok: false, error: denial }
+    task.stopPending = true
+    this.emit()
+    const outcome = await this.deps.caller.call(task.profileId, task.gatewaySn, epoch, 'fly_to_point_stop', {}, FLYTO_REPLY_TIMEOUT_MS)
+    task.stopPending = false
+    if (this.task !== task) return { ok: false, error: '任务已变化' }
+    if (!('result' in outcome)) {
+      this.emit()
+      return { ok: false, error: `结束指点飞行回执${outcome.error === 'timeout' ? '超时' : '未能下发'}，以进度事件为准；不会自动重发` }
+    }
+    if (outcome.result !== 0) {
+      this.emit()
+      return { ok: false, error: `设备拒绝结束指点飞行（${outcome.result}）` }
+    }
+    task.stopRequested = true
+    this.emit()
+    return { ok: true }
   }
 
   // 只读跟踪：本工具任务按 fly_to_id；一键起飞与航线进度只用于互斥，从不与 fly_to_id 混用。返回 true 表示主进程已应答。
@@ -220,21 +253,17 @@ export class FlyToSession {
     return { ok: true }
   }
 
-  private async amend(request: Exclude<FlyToPrepareRequest, { kind: 'start' }>, target: FlyToTarget | undefined, epoch: number): Promise<OperationResult> {
+  private async update(request: Extract<FlyToPrepareRequest, { kind: 'update' }>, target: FlyToTarget, epoch: number): Promise<OperationResult> {
     const task = this.task!
-    const update = request.kind === 'update'
-    const method = update ? 'fly_to_point_update' : 'fly_to_point_stop'
-    const data = update ? { max_speed: request.maxSpeed, points: [target] } : {}
-    const outcome = await this.deps.caller.call(request.profileId, request.gatewaySn, epoch, method, data, FLYTO_REPLY_TIMEOUT_MS)
+    const outcome = await this.deps.caller.call(request.profileId, request.gatewaySn, epoch, 'fly_to_point_update',
+      { max_speed: request.maxSpeed, points: [target] }, FLYTO_REPLY_TIMEOUT_MS)
     if (this.task !== task) return { ok: false, error: '任务已变化' }
-    const label = update ? '更新目标点' : '结束指点飞行'
     if (!('result' in outcome)) {
-      if (update && !TERMINAL.has(task.status)) this.unknown(task, '更新回执超时，目标点状态未知')
-      return { ok: false, error: `${label}回执${outcome.error === 'timeout' ? '超时' : '未能下发'}，以进度事件为准` }
+      if (!TERMINAL.has(task.status)) this.unknown(task, '更新回执超时，目标点状态未知')
+      return { ok: false, error: `更新目标点回执${outcome.error === 'timeout' ? '超时' : '未能下发'}，以进度事件为准` }
     }
-    if (outcome.result !== 0) return { ok: false, error: `设备拒绝${label}（${outcome.result}）` }
-    if (update) Object.assign(task, { target, maxSpeed: request.maxSpeed })
-    else task.stopRequested = true
+    if (outcome.result !== 0) return { ok: false, error: `设备拒绝更新目标点（${outcome.result}）` }
+    Object.assign(task, { target, maxSpeed: request.maxSpeed })
     this.emit()
     return { ok: true }
   }
@@ -267,7 +296,7 @@ export class FlyToSession {
     this.emit()
   }
 
-  private denial(request: FlyToPrepareRequest, target: FlyToTarget | undefined, epoch: number): string | undefined {
+  private denial(request: FlyToPrepareRequest, target: FlyToTarget, epoch: number): string | undefined {
     const { profileId, gatewaySn } = request
     const external = this.external.get(`${profileId}:${gatewaySn}`)
     const ctx: FlyToContext = {
@@ -277,17 +306,16 @@ export class FlyToSession {
     const task = this.task
     if (request.kind === 'start') {
       if (task && !TERMINAL.has(task.status)) return '本工具已有指点飞行任务未结束，不能发第二个'
-      return flyToStartDenial(ctx, target!, request.maxSpeed)
+      return flyToStartDenial(ctx, target, request.maxSpeed)
     }
     if (!task || task.id !== request.taskId || task.profileId !== profileId || task.gatewaySn !== gatewaySn) {
-      return '只能更新或结束本工具发起的当前指点飞行任务'
+      return '只能更新本工具发起的当前指点飞行任务'
     }
     if (TERMINAL.has(task.status)) return '该指点飞行任务已结束'
-    if (request.kind === 'update') return task.status === 'progress' ? flyToUpdateDenial(ctx, target!, request.maxSpeed) : '任务进度不明确，不能更新目标点'
-    return flyToStopDenial(ctx)
+    return task.status === 'progress' ? flyToUpdateDenial(ctx, target, request.maxSpeed) : '任务进度不明确，不能更新目标点'
   }
 
-  private summary(request: FlyToPrepareRequest, target: FlyToTarget | undefined, profile: ConnectionProfile): FlyToSummary {
+  private summary(request: FlyToPrepareRequest, target: FlyToTarget, profile: ConnectionProfile): FlyToSummary {
     const view = this.deps.aircraft(request.profileId, request.gatewaySn)
     const position = view.position?.value
     const commander = view.commanderHeight
@@ -298,18 +326,17 @@ export class FlyToSession {
       kind: request.kind, gatewaySn: request.gatewaySn, profileName: profile.name, aircraftSn: view.aircraftSn ?? '未知',
       taskId: request.kind === 'start' ? undefined : request.taskId,
       target, previousTarget: request.kind === 'update' ? this.task?.target : undefined,
-      maxSpeed: 'maxSpeed' in request ? request.maxSpeed : undefined,
+      maxSpeed: request.maxSpeed,
       aircraftPosition: position ? `${fmt(position)}${position.elevation === undefined ? '' : ` · 相对起飞点 ${position.elevation.toFixed(1)} m`}` : '未知',
       distanceFromDock: target && dock && this.deps.limits
         ? `${distanceMeters(dock, target).toFixed(0)} m（区域边界 ${this.deps.limits.radius} m）` : undefined,
       commanderFlightHeight: commander && commander.epoch === this.epoch(request.profileId) ? `${commander.value.toFixed(1)} m（相对起飞点）` : '未知',
       notices: request.kind === 'start' ? ['将先获取飞行控制权，成功后才下发指点飞行', ...height]
-        : request.kind === 'update' ? ['只更新本工具当前任务的目标点；更新指令不携带任务 ID', ...height]
-          : ['回执只表示设备已接收，是否停止以进度事件为准'],
+        : ['只更新本工具当前任务的目标点；更新指令不携带任务 ID', ...height],
     }
   }
 
-  private resolve(profiles: readonly ConnectionProfile[], request: FlyToPrepareRequest): ConnectionProfile | string {
+  private resolve(profiles: readonly ConnectionProfile[], request: Pick<FlyToPrepareRequest, 'profileId' | 'gatewaySn'>): ConnectionProfile | string {
     const profile = profiles.find(item => item.id === request.profileId)
     const dock = profile?.devices.find(device => device.sn === request.gatewaySn && device.type === 'dock' && device.enabled !== false)
     if (!profile || !dock) return '未找到保存的机场'

@@ -15,6 +15,7 @@ import {
   validateDrcPrepareEnter,
   validateDrcSimulation,
   validateFlyToPrepare,
+  validateFlyToStop,
   validateFlyToTaskId,
   validateExportMessageOptions,
   validateFirmwareUploadRequest,
@@ -503,6 +504,17 @@ const registerIpc = (): void => {
       return await flyTo.submit(confirmId, { profiles: await profileStore.list(), senderId: event.sender.id, foreground })
     } catch (error) {
       return { ok: false, error: error instanceof IpcValidationError ? error.message : '指点飞行提交失败' }
+    }
+  })
+  // 一键结束：不要求两步确认，也不要求窗口仍在前台（结束是收敛动作）；只接受受信主窗口，任务归属由 FlyToSession 复查。
+  handleTrusted(IPC_CHANNELS.flyToStop, async (event, raw: unknown): Promise<OperationResult> => {
+    if (!drcLinkEnabled) return { ok: false, error: DRC_LINK_DISABLED }
+    try {
+      const request = validateFlyToStop(raw)
+      if (event.sender !== mainWindow?.webContents) return { ok: false, error: '请求来源窗口无效' }
+      return await flyTo.stop(request, { profiles: await profileStore.list() })
+    } catch (error) {
+      return { ok: false, error: error instanceof IpcValidationError ? error.message : '结束指点飞行失败' }
     }
   })
   handleTrusted(IPC_CHANNELS.flyToRelease, (_event, raw: unknown): OperationResult => {

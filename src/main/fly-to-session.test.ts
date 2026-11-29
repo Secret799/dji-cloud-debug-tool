@@ -23,7 +23,7 @@ const setup = (options: { signoff?: string; limits?: string } = {}) => {
   const setView = (mode = 3, patch: Partial<AircraftView> = {}) => {
     view = {
       aircraftSn: 'AIR-1', model: stamp('0-91-1'), firmware: stamp('10.01.0001'), modeCode: stamp(mode),
-      position: stamp({ ...DOCK, height: 80, elevation: 25 }), dockPosition: stamp(DOCK), ...patch,
+      position: stamp({ ...DOCK, height: 80, elevation: 25 }), dockPosition: stamp(DOCK), commanderHeight: stamp(80), ...patch,
     }
   }
   setView()
@@ -68,14 +68,14 @@ describe('FlyTo two-step confirmation', () => {
   beforeEach(() => vi.useFakeTimers())
   afterEach(() => vi.useRealTimers())
 
-  it('returns a redacted summary with ellipsoid height, the 20 m rule and an unknown commander height', () => {
+  it('returns a redacted summary with ellipsoid height, the 20 m rule and the reported commander height', () => {
     const { prepare } = setup()
     const result = prepare()
     if (!result.ok) throw new Error(result.error)
     expect(result.expiresInMs).toBe(30_000)
     expect(result.summary).toMatchObject({
       kind: 'start', gatewaySn: 'DOCK-1', profileName: '台架', aircraftSn: 'AIR-1', maxSpeed: 5,
-      target: { latitude: 22.501123, longitude: 113.9, height: 100 }, commanderFlightHeight: '未知',
+      target: { latitude: 22.501123, longitude: 113.9, height: 100 }, commanderFlightHeight: '80.0 m（相对起飞点）',
       aircraftPosition: '22.500000, 113.900000 · 椭球高 80.0 m · 相对起飞点 25.0 m',
     })
     expect(result.summary.notices).toEqual(expect.arrayContaining([
@@ -118,6 +118,18 @@ describe('FlyTo two-step confirmation', () => {
     const dock = { id: 'd', sn: 'DOCK-1', name: 'Dock', type: 'dock' as const, enabled: true, dockModel: 's24m4' as const }
     expect(superdock.session.prepare({ kind: 'start', profileId: 'p', gatewaySn: 'DOCK-1', target: TARGET, maxSpeed: 5 },
       { ...superdock.check, profiles: [profile({ devices: [dock] })] })).toEqual({ ok: false, error: '指点飞行仅支持已保存的 DJI Dock 2 / Dock 3' })
+  })
+
+  it('refuses to prepare until commander_flight_height is reported again after a reconnect', () => {
+    const { prepare, setView, runtime } = setup()
+    setView(3, { commanderHeight: undefined })
+    expect(prepare()).toEqual({ ok: false, error: '需要设备在本次连接内上报 commander_flight_height' })
+    setView()
+    expect(prepare().ok).toBe(true)
+    setView()
+    runtime.epoch = 3
+    setView(3, { commanderHeight: { value: 80, epoch: 2, at: Date.now() } })
+    expect(prepare()).toEqual({ ok: false, error: '需要设备在本次连接内上报 commander_flight_height' })
   })
 
   it('refuses while a DRC session holds the dock or the aircraft is not airborne in manual flight', () => {
@@ -272,7 +284,7 @@ describe('FlyTo update and stop', () => {
     const update = { kind: 'update' as const, taskId: id, target: { ...TARGET, height: 120 }, maxSpeed: 4 }
     expect(prepare(update)).toEqual({ ok: false, error: '任务进度不明确，不能更新目标点' })
     event('fly_to_point_progress', { fly_to_id: id, status: 'wayline_progress' })
-    expect(prepare({ ...update, taskId: crypto.randomUUID() })).toEqual({ ok: false, error: '只能更新或结束本工具发起的当前指点飞行任务' })
+    expect(prepare({ ...update, taskId: crypto.randomUUID() })).toEqual({ ok: false, error: '只能更新本工具发起的当前指点飞行任务' })
     const prepared = prepare(update)
     if (!prepared.ok) throw new Error(prepared.error)
     expect(prepared.summary.previousTarget).toMatchObject({ height: 100 })
@@ -284,19 +296,62 @@ describe('FlyTo update and stop', () => {
     expect(session.snapshot().task).toMatchObject({ id, target: { height: 120 }, maxSpeed: 4 })
   })
 
-  it('stops only its own active task and waits for progress before reporting it ended', async () => {
-    const { start, prepare, session, check, setView, reply, sent } = setup()
+  const stopOf = (taskId: string, patch = {}) => ({ profileId: 'p', gatewaySn: 'DOCK-1', taskId, ...patch })
+
+  it('stops its own task with a single call, no confirmation, and waits for progress before reporting it ended', async () => {
+    const { start, session, check, setView, reply, sent } = setup()
     const id = await start()
-    expect(prepare({ kind: 'stop', taskId: id } as Partial<FlyToPrepareRequest>)).toMatchObject({ ok: false, error: expect.stringContaining('指令飞行') })
+    expect(await session.stop(stopOf(id), check)).toMatchObject({ ok: false, error: expect.stringContaining('不在「指令飞行」状态') })
+    expect(sent('fly_to_point_stop')).toEqual([])
     setView(17)
-    const prepared = prepare({ kind: 'stop', taskId: id } as Partial<FlyToPrepareRequest>)
-    if (!prepared.ok) throw new Error(prepared.error)
-    const pending = session.submit(prepared.confirmId, check)
+    const pending = session.stop(stopOf(id), check)
     await vi.advanceTimersByTimeAsync(0)
+    expect(sent('fly_to_point_stop')).toHaveLength(1)
     expect(sent('fly_to_point_stop')[0].data).toEqual({})
+    expect(session.snapshot().task).toMatchObject({ stopPending: true })
     reply('fly_to_point_stop')
     expect(await pending).toEqual({ ok: true })
-    expect(session.snapshot().task).toMatchObject({ status: 'accepted', stopRequested: true })
+    expect(session.snapshot().task).toMatchObject({ status: 'accepted', stopRequested: true, stopPending: false })
+  })
+
+  it('never stops another task, another dock or a task after the control link changed', async () => {
+    const { start, session, check, setView, sent, runtime } = setup()
+    const id = await start()
+    setView(17)
+    const own = '只能结束本工具发起的当前指点飞行任务'
+    expect(await session.stop(stopOf(crypto.randomUUID()), check)).toEqual({ ok: false, error: own })
+    expect(await session.stop(stopOf(id, { gatewaySn: 'DOCK-2' }), check)).toEqual({ ok: false, error: own })
+    expect(await session.stop(stopOf(id, { profileId: 'q' }), check)).toEqual({ ok: false, error: own })
+    expect(await session.stop(stopOf(id), { profiles: [] })).toEqual({ ok: false, error: '未找到保存的机场' })
+    runtime.epoch = 3
+    setView(17)
+    expect(await session.stop(stopOf(id), check)).toEqual({ ok: false, error: '控制连接已变化，无法确认任务归属，请由现场处置' })
+    expect(sent('fly_to_point_stop')).toEqual([])
+  })
+
+  it('keeps one stop in flight and never resends it after a timeout', async () => {
+    const { start, session, check, setView, sent } = setup()
+    const id = await start()
+    setView(17)
+    const first = session.stop(stopOf(id), check)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await session.stop(stopOf(id), check)).toEqual({ ok: false, error: '结束指令正在等待回执，不会重复下发' })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(await first).toEqual({ ok: false, error: '结束指点飞行回执超时，以进度事件为准；不会自动重发' })
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(sent('fly_to_point_stop')).toHaveLength(1)
+    expect(session.snapshot().task?.stopPending).toBe(false)
+  })
+
+  it('cannot stop when there is no task or the task already ended', async () => {
+    const { session, check, start, event, setView, sent } = setup()
+    const none = crypto.randomUUID()
+    expect(await session.stop(stopOf(none), check)).toEqual({ ok: false, error: '只能结束本工具发起的当前指点飞行任务' })
+    const id = await start()
+    event('fly_to_point_progress', { fly_to_id: id, status: 'wayline_ok' })
+    setView(17)
+    expect(await session.stop(stopOf(id), check)).toEqual({ ok: false, error: '该指点飞行任务已结束' })
+    expect(sent('fly_to_point_stop')).toEqual([])
   })
 
   it('blocks generic FlyTo publishes for the dock while its task is active', async () => {

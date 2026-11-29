@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { AircraftView } from './drc-aircraft-state'
 import { parseStickSignoff } from './drc-arm-gate'
 import {
-  distanceMeters, FLYTO_LIMITS_MISSING, FLYTO_NOT_SIGNED_OFF, flyToStartDenial, flyToStopDenial, flyToUpdateDenial, normalizeTarget, parseFlyToLimits,
+  distanceMeters, FLYTO_COMMANDER_HEIGHT_MISSING, FLYTO_LIMITS_MISSING, FLYTO_NOT_SIGNED_OFF, flyToStartDenial, flyToStopDenial, flyToUpdateDenial, normalizeTarget, parseFlyToLimits,
 } from './fly-to-target'
 
 const NOW = 50_000
@@ -10,7 +10,7 @@ const s = <T>(value: T, at = NOW, epoch = 2) => ({ value, at, epoch })
 const DOCK = { latitude: 22.5, longitude: 113.9 }
 const view = (patch: Partial<AircraftView> = {}): AircraftView => ({
   aircraftSn: 'AIR-1', model: s('0-91-1'), firmware: s('10.01.0001'), modeCode: s(3),
-  position: s({ ...DOCK, height: 80 }), dockPosition: s(DOCK), ...patch,
+  position: s({ ...DOCK, height: 80 }), dockPosition: s(DOCK), commanderHeight: s(80), ...patch,
 })
 const limits = parseFlyToLimits('5:300:40:150')
 const ctx = (patch: Partial<AircraftView> = {}, extra = {}) => ({
@@ -70,12 +70,30 @@ describe('FlyTo start preconditions', () => {
   })
 })
 
+describe('FlyTo commander_flight_height requirement', () => {
+  it('rejects start and update until commander_flight_height is reported in this connection', () => {
+    expect(FLYTO_COMMANDER_HEIGHT_MISSING).toBe('需要设备在本次连接内上报 commander_flight_height')
+    expect(flyToStartDenial(ctx({ commanderHeight: undefined }), target, 5)).toBe(FLYTO_COMMANDER_HEIGHT_MISSING)
+    expect(flyToStartDenial(ctx({ commanderHeight: s(80, NOW, 1) }), target, 5)).toBe(FLYTO_COMMANDER_HEIGHT_MISSING)
+    expect(flyToStartDenial(ctx({ commanderHeight: s(80) }), target, 5)).toBeUndefined()
+    expect(flyToUpdateDenial(ctx({ modeCode: s(17), commanderHeight: undefined }), target, 5)).toBe(FLYTO_COMMANDER_HEIGHT_MISSING)
+    expect(flyToUpdateDenial(ctx({ modeCode: s(17) }), target, 5)).toBeUndefined()
+  })
+
+  it('marks the manual-flight start rule as unverified', () => {
+    expect(flyToStartDenial(ctx({ modeCode: s(17) }), target, 5)).toContain('未核实，需台架确认一键起飞后的飞行模式')
+  })
+})
+
 describe('FlyTo update and stop preconditions', () => {
   it('only updates or stops while the aircraft is in command flight', () => {
     expect(flyToUpdateDenial(ctx({ modeCode: s(17) }), target, 5)).toBeUndefined()
     expect(flyToUpdateDenial(ctx(), target, 5)).toContain('只允许在「指令飞行」状态更新')
     expect(flyToUpdateDenial(ctx({ modeCode: s(17) }), { ...target, height: 10 }, 5)).toContain('40–150 m')
     expect(flyToStopDenial(ctx({ modeCode: s(17) }))).toBeUndefined()
-    expect(flyToStopDenial(ctx())).toContain('当前不在「指令飞行」状态')
+    expect(flyToStopDenial(ctx())).toContain('不在「指令飞行」状态，不能结束')
+    expect(flyToStopDenial(ctx({ modeCode: s(17, NOW - 2_001) }))).toContain('超过 2 秒')
+    // 结束本工具任务不受签核、场地限值与外部任务互斥阻挡。
+    expect(flyToStopDenial(ctx({ modeCode: s(17), commanderHeight: undefined }, { signoff: new Set(), limits: undefined, externalTask: '一键起飞进行中' }))).toBeUndefined()
   })
 })

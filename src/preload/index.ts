@@ -37,6 +37,7 @@ const api: DjiDesktopApi = {
     runtime: () => ipcRenderer.invoke(IPC_CHANNELS.flyToRuntime),
     prepare: (request) => ipcRenderer.invoke(IPC_CHANNELS.flyToPrepare, request),
     submit: (confirmId) => ipcRenderer.invoke(IPC_CHANNELS.flyToSubmit, confirmId),
+    stop: (request) => ipcRenderer.invoke(IPC_CHANNELS.flyToStop, request),
     release: (taskId) => ipcRenderer.invoke(IPC_CHANNELS.flyToRelease, taskId),
     onProgress: (listener) => {
       const handler = (_event: Electron.IpcRendererEvent, snapshot: FlyToSnapshot) => listener(snapshot)
