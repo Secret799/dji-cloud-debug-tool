@@ -13876,3 +13876,215 @@ textarea {
   width: 100%;
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
+
+/* 实时飞控（DRC）：确认卡在页内展开、没有遮罩；应急区独立成栏并保持可见。 */
+.drc-control-panel {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+}
+
+.drc-session-status {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--surface-soft);
+}
+
+.drc-status-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 12px;
+}
+
+.drc-status-bar > small,
+.drc-release {
+  margin-left: auto;
+  color: var(--muted);
+}
+
+.drc-release {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.drc-status-chip {
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 650;
+  background: var(--surface-soft);
+  color: var(--muted);
+}
+
+.drc-status-chip.entering,
+.drc-status-chip.exiting { background: var(--amber-soft); color: var(--amber); }
+.drc-status-chip.disarmed { background: #e8efff; color: var(--blue); }
+.drc-status-chip.armed { background: var(--accent-soft); color: var(--accent); }
+.drc-status-chip.fault { background: var(--red-soft); color: var(--red); }
+
+.drc-alert {
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: var(--red-soft);
+  color: var(--red);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.drc-notice {
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: var(--amber-soft);
+  font-size: 12px;
+}
+
+.drc-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 220px;
+  align-items: start;
+  gap: 12px;
+}
+
+.drc-main,
+.drc-controls {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.drc-enter-form,
+.drc-actions,
+.drc-confirm footer {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.drc-enter-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.drc-confirm,
+.drc-instruments,
+.drc-stick-pad {
+  padding: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 12px;
+}
+
+.drc-confirm header,
+.drc-instruments header {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.drc-confirm dl {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  gap: 4px 10px;
+  margin: 0 0 8px;
+}
+
+.drc-confirm dt,
+.drc-instruments dt,
+.drc-exit-notice,
+.drc-stick-pad > small { color: var(--muted); }
+.drc-confirm footer { justify-content: space-between; margin-top: 10px; }
+
+.drc-sticks {
+  display: flex;
+  justify-content: center;
+  gap: 28px;
+  margin-bottom: 8px;
+}
+
+.drc-stick {
+  position: relative;
+  display: grid;
+  width: 160px;
+  height: 160px;
+  place-items: center;
+  border: 1px dashed var(--line-strong);
+  border-radius: 50%;
+  color: var(--muted);
+  text-align: center;
+  touch-action: none;
+  user-select: none;
+}
+
+.drc-stick.armed { border-style: solid; border-color: var(--accent); cursor: grab; }
+.drc-stick.locked { opacity: 0.55; }
+
+.drc-stick-knob {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--accent);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.drc-instruments dl {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 14px;
+  margin: 0;
+}
+
+.drc-instruments dd { margin: 2px 0 0; font-variant-numeric: tabular-nums; }
+.drc-instruments.stale dl { opacity: 0.45; }
+
+.drc-emergency-strip {
+  position: sticky;
+  top: 56px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 2px solid var(--red);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 11px;
+}
+
+.drc-emergency-strip > strong { color: var(--red); font-size: 12px; }
+.drc-emergency-strip > small { color: var(--muted); }
+
+.drc-emergency-stop,
+.drc-emergency-landing {
+  min-height: 44px;
+  border: 1px solid var(--red);
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.drc-emergency-stop { min-height: 52px; color: #fff; background: var(--red); }
+.drc-emergency-landing { color: var(--red); background: var(--surface); }
+.drc-emergency-stop:disabled,
+.drc-emergency-landing:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.device-tabs button.drc-tab-disabled { color: var(--muted-2); }
