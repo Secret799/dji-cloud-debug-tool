@@ -1,0 +1,220 @@
+import type { ConnectionProfile, MqttMessageRecord, OperationResult, PublishRequest } from '../shared/contracts'
+import { decodeDrcReply, DEFAULT_FRAME_OPTIONS, encodeDrcFrame, type DrcFrameOptions } from './drc-frames'
+import type { DrcSession } from './drc-session'
+import { simulationBroker } from './drc-simulation'
+import { isDrcTelemetryMethod, type DrcTelemetrySource } from './drc-telemetry'
+import { drcClientOptions, DrcTransport, drcTransportUrl, type DrcTransportOptions } from './drc-transport'
+
+export const DRC_LINK_DISABLED = '真实 DRC 默认关闭'
+// 真实链路必须同时满足：开发版（未打包）且显式设置 DJI_STUDIO_ENABLE_DRC=1。
+export const drcLinkAllowed = (isPackaged: boolean, env: Record<string, string | undefined>): boolean =>
+  !isPackaged && env.DJI_STUDIO_ENABLE_DRC === '1'
+// 官方 osd/hsi 频率范围 1–30 Hz，取官方示例值。
+const OSD_FREQUENCY = 10
+const HSI_FREQUENCY = 1
+// 设计值：expire_time 为秒级绝对时间；官方说明过期不影响已建立的连接，只需覆盖进入窗口。
+const CREDENTIAL_TTL_S = 120
+const EXIT_REPLY_WINDOW_MS = 10_000
+const ACKED_EVENTS = new Set(['drc_status_notify', 'joystick_invalid_notify'])
+const BROKER_ERRORS = new Set(['只支持 TCP 或 TLS 的 MQTT', 'DRC Broker 地址格式无效'])
+
+type Transport = Pick<DrcTransport, 'whenReady' | 'write' | 'close'>
+type Request = { tid: string; bid: string }
+type Envelope = { tid?: unknown; bid?: unknown; method?: unknown; need_reply?: unknown; data?: { result?: unknown } | null }
+
+export interface DrcLinkEnter {
+  profile: ConnectionProfile
+  gatewaySn: string
+  dockModel: DrcTelemetrySource['dockModel']
+  broker: ConnectionProfile
+  password: string
+  existingClientIds: readonly string[]
+  stillAllowed: () => boolean
+}
+
+export interface DrcLinkDeps {
+  session: DrcSession
+  runtime: (profileId: string) => { status: string; epoch: number } | undefined
+  publish: (request: PublishRequest) => Promise<OperationResult>
+  telemetry: (source: DrcTelemetrySource, payload: Buffer, parsed: unknown) => void
+  transport?: (options: DrcTransportOptions) => Transport
+  frameOptions?: DrcFrameOptions
+  clock?: () => number
+  monotonic?: () => number
+}
+
+interface Owned {
+  sessionId: string
+  source: DrcTelemetrySource
+  bid: string
+  enter?: Request
+  exit?: Request & { expiresAt: number; settle: (confirmed: boolean) => void }
+}
+
+const matches = (request: Request | undefined, message: Envelope): boolean =>
+  Boolean(request && message.tid === request.tid && message.bid === request.bid)
+
+// 真实 DRC 链路：进入/退出经常规链路 services 下发并严格匹配回执；杆量、心跳与应急帧只走专用传输。
+export class DrcLinkController {
+  private owned?: Owned
+  private entering = false
+  private readonly clock: () => number
+  private readonly monotonic: () => number
+
+  constructor(private readonly deps: DrcLinkDeps) {
+    this.clock = deps.clock ?? Date.now
+    this.monotonic = deps.monotonic ?? (() => performance.now())
+  }
+
+  owns(sessionId: string): boolean {
+    return this.owned?.sessionId === sessionId
+  }
+
+  async enter(request: DrcLinkEnter): Promise<OperationResult> {
+    const { session } = this.deps
+    if (this.entering || session.snapshot().phase !== 'idle') return { ok: false, error: '已有 DRC 会话或正在进入' }
+    const runtime = this.deps.runtime(request.profile.id)
+    if (runtime?.status !== 'connected') return { ok: false, error: '控制连接未就绪' }
+    let broker: ReturnType<typeof simulationBroker>
+    let url: string
+    try {
+      broker = simulationBroker(request.broker, request.existingClientIds, [`drc-${request.gatewaySn}`, 'hangarlab-drc'])
+      url = drcTransportUrl(request.broker, broker.address)
+    } catch (error) {
+      return { ok: false, error: error instanceof Error && BROKER_ERRORS.has(error.message) ? error.message : 'DRC Broker 地址格式无效' }
+    }
+    const { epoch } = runtime
+    const { profile, gatewaySn } = request
+    const source: DrcTelemetrySource = { profileId: profile.id, gatewaySn, epoch, dockModel: request.dockModel }
+    let sessionId: string | undefined
+    let transport: Transport | undefined
+    this.entering = true
+    try {
+      transport = (this.deps.transport ?? (options => new DrcTransport(options)))({
+        url,
+        clientOptions: await drcClientOptions(request.broker, request.password, broker.toolClientId),
+        gatewaySn,
+        onMessage: (payload, parsed) => { if (sessionId) this.uplink(sessionId, source, payload, parsed) },
+        onLost: () => { if (sessionId && session.snapshot().sessionId === sessionId) void session.stop('DRC 专用链路已断开') },
+      })
+      await transport.whenReady()
+      const current = this.deps.runtime(profile.id)
+      if (current?.status !== 'connected' || current.epoch !== epoch || !request.stillAllowed()) throw new Error('changed')
+      const link = transport
+      sessionId = session.begin({ profileId: profile.id, gatewaySn, epoch }, {
+        write: frame => link.write(encodeDrcFrame(frame, this.clock(), this.deps.frameOptions ?? DEFAULT_FRAME_OPTIONS)),
+        exit: () => this.exit(sessionId!),
+        close: () => link.close(),
+      }, false)
+      if (!sessionId) throw new Error('busy')
+    } catch {
+      transport?.close()
+      return { ok: false, error: 'DRC 专用链路未就绪：连接、订阅或状态复核失败' }
+    } finally {
+      this.entering = false
+    }
+    const enter = { tid: crypto.randomUUID(), bid: crypto.randomUUID() }
+    this.owned = { sessionId, source, bid: enter.bid, enter }
+    const payload = JSON.stringify({
+      ...enter,
+      timestamp: this.clock(),
+      method: 'drc_mode_enter',
+      data: {
+        mqtt_broker: {
+          address: broker.address,
+          client_id: broker.dockClientId,
+          username: request.broker.username,
+          password: request.password,
+          expire_time: Math.floor(this.clock() / 1_000) + CREDENTIAL_TTL_S,
+          enable_tls: broker.enableTls,
+        },
+        osd_frequency: OSD_FREQUENCY,
+        hsi_frequency: HSI_FREQUENCY,
+      },
+    })
+    const sent = await this.services(profile.id, gatewaySn, payload)
+    if (sent) return { ok: true }
+    void session.stop('进入指令未能下发', false)
+    return { ok: false, error: '进入指令未能下发' }
+  }
+
+  // 先由会话做安全判定，再调用本方法；返回 true 表示主进程已独占应答，记录需标记 handledByMain。
+  handleControlMessage(profileId: string, record: Pick<MqttMessageRecord, 'direction' | 'retain' | 'topic' | 'payload'>): boolean {
+    const owned = this.owned
+    if (!owned || owned.source.profileId !== profileId || record.direction !== 'in' || record.retain) return false
+    const runtime = this.deps.runtime(profileId)
+    if (runtime?.status !== 'connected' || runtime.epoch !== owned.source.epoch) return false
+    const base = `thing/product/${owned.source.gatewaySn}/`
+    if (record.topic !== `${base}services_reply` && record.topic !== `${base}events`) return false
+    let message: Envelope
+    try { message = JSON.parse(record.payload) as Envelope } catch { return false }
+    if (!message || typeof message !== 'object') return false
+    const { session } = this.deps
+    const live = session.snapshot().sessionId === owned.sessionId
+    if (record.topic === `${base}services_reply`) {
+      const accepted = message.data?.result === 0
+      if (message.method === 'drc_mode_enter' && matches(owned.enter, message)) {
+        owned.enter = undefined
+        if (live && accepted) session.acceptEnter(owned.sessionId, owned.source.epoch)
+        else if (live) void session.stop('设备拒绝进入 DRC')
+      } else if (message.method === 'drc_mode_exit' && matches(owned.exit, message)) {
+        const exit = owned.exit!
+        owned.exit = undefined
+        if (this.monotonic() >= exit.expiresAt) return false
+        exit.settle(accepted)
+        if (accepted) {
+          session.confirmExit(owned.sessionId)
+          this.owned = undefined
+        }
+      }
+      return false
+    }
+    if (!live || message.need_reply !== 1 || typeof message.method !== 'string' || !ACKED_EVENTS.has(message.method)
+      || typeof message.tid !== 'string' || message.bid !== owned.bid) return false
+    void this.deps.publish({
+      profileId,
+      topic: `${base}events_reply`,
+      payload: JSON.stringify({ tid: message.tid, bid: message.bid, timestamp: this.clock(), method: message.method, data: { result: 0 } }),
+      qos: 0,
+      retain: false,
+    }).catch(() => undefined)
+    return true
+  }
+
+  private exit(sessionId: string): Promise<boolean> {
+    const owned = this.owned
+    const runtime = owned && this.deps.runtime(owned.source.profileId)
+    if (owned?.sessionId !== sessionId || runtime?.status !== 'connected' || runtime.epoch !== owned.source.epoch) {
+      return Promise.resolve(false)
+    }
+    owned.exit?.settle(false)
+    const exit = { tid: crypto.randomUUID(), bid: crypto.randomUUID() }
+    return new Promise(resolve => {
+      owned.exit = { ...exit, expiresAt: this.monotonic() + EXIT_REPLY_WINDOW_MS, settle: resolve }
+      const payload = JSON.stringify({ ...exit, timestamp: this.clock(), method: 'drc_mode_exit', data: {} })
+      void this.services(owned.source.profileId, owned.source.gatewaySn, payload).then(sent => { if (!sent) resolve(false) })
+    })
+  }
+
+  // QoS 0：常规链路断线时不会由 MQTT.js 补发进入/退出指令（未核实设备对 QoS 的要求，需台架复核）。
+  private async services(profileId: string, gatewaySn: string, payload: string): Promise<boolean> {
+    try {
+      return (await this.deps.publish({ profileId, topic: `thing/product/${gatewaySn}/services`, payload, qos: 0, retain: false })).ok
+    } catch {
+      return false
+    }
+  }
+
+  private uplink(sessionId: string, source: DrcTelemetrySource, payload: Buffer, parsed: unknown): void {
+    const { session } = this.deps
+    if (session.snapshot().sessionId !== sessionId) return
+    if (isDrcTelemetryMethod((parsed as { method?: unknown } | undefined)?.method)) {
+      this.deps.telemetry(source, payload, parsed)
+      return
+    }
+    const reply = decodeDrcReply(parsed)
+    // 缺顶层 seq 的回包无法关联到本次请求，一律不当作成功。
+    if (!reply || reply.seq === undefined || (reply.kind !== 'heartbeat' && reply.result !== 0)) return
+    session.reply(sessionId, source.epoch, reply.kind, reply.seq)
+  }
+}

@@ -633,6 +633,7 @@ export interface DjiDesktopApi {
   drc: {
     runtime: () => Promise<DrcSnapshot>
     simulate: (request: DrcSimulationRequest) => Promise<OperationResult>
+    link: (request: DrcSimulationRequest) => Promise<OperationResult>
     onState: (listener: (state: DrcSnapshot) => void) => () => void
     onTelemetry: (listener: (batch: DrcTelemetryBatch[]) => void) => () => void
   }

@@ -16,6 +16,7 @@ interface Active {
   target: Target
   link: DrcLink
   accepted: boolean
+  allowArm: boolean
   takenOver: boolean
   linkLost: boolean
   version: number
@@ -48,10 +49,10 @@ export class DrcSession {
 
   snapshot(): DrcSnapshot { return { ...this.state } }
 
-  begin(target: Target, link: DrcLink): string | undefined {
+  begin(target: Target, link: DrcLink, allowArm = true): string | undefined {
     if (this.current || this.restoring) return undefined
     const active: Active = {
-      id: crypto.randomUUID(), target: { ...target }, link, accepted: false, takenOver: false, linkLost: false,
+      id: crypto.randomUUID(), target: { ...target }, link, accepted: false, allowArm, takenOver: false, linkLost: false,
       version: -1, enteredDeadline: this.now() + 12_000, leaseDeadline: 0,
       heartbeatAt: 0, nextHeartbeatAt: this.now(), pending: new Map(),
     }
@@ -93,7 +94,7 @@ export class DrcSession {
 
   arm(id: string): boolean {
     const active = this.current
-    if (!active || active.id !== id || active.takenOver || this.backgroundTimer || this.state.phase !== 'entered'
+    if (!active || active.id !== id || !active.allowArm || active.takenOver || this.backgroundTimer || this.state.phase !== 'entered'
       || this.state.armed || this.expired(active) || !this.canArm(active.target)) return false
     this.setState('entered', true)
     this.scheduleLease(active)
@@ -172,6 +173,13 @@ export class DrcSession {
       this.setState(confirmed ? 'idle' : 'fault', false, reason)
     })
     return this.finishing
+  }
+
+  // 退出回执晚于 300 ms 冲刷窗口但仍严格匹配时，解除故障隔离。
+  confirmExit(id: string): void {
+    if (this.state.phase !== 'fault' || this.current?.id !== id) return
+    this.current = undefined
+    this.setState('idle', false, '设备已确认退出 DRC')
   }
 
   connectionChanged(profileId: string, epoch: number, connected: boolean): void {
