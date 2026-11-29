@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConnectionProfile, DrcSnapshot, PublishRequest } from '../shared/contracts'
 import { DRC_LINK_DISABLED, drcLinkAllowed, DrcLinkController } from './drc-link'
+import type { AircraftView } from './drc-aircraft-state'
+import { parseStickSignoff } from './drc-arm-gate'
 import { DrcSession } from './drc-session'
 import type { DrcTransportOptions } from './drc-transport'
 import { redactMqttMessageRecord } from './mqtt-message-redaction'
@@ -14,7 +16,7 @@ const profile = (id: string, patch: Partial<ConnectionProfile> = {}): Connection
 
 const setup = (brokerPatch: Partial<ConnectionProfile> = {}) => {
   const states: DrcSnapshot[] = []
-  const session = new DrcSession(state => states.push(state), Date.now)
+  const session = new DrcSession(state => states.push(state), Date.now, () => true)
   const published: PublishRequest[] = []
   const frames: string[] = []
   const runtime = { status: 'connected', epoch: 4 }
@@ -27,7 +29,9 @@ const setup = (brokerPatch: Partial<ConnectionProfile> = {}) => {
   }
   const telemetry = vi.fn()
   const publish = vi.fn(async (request: PublishRequest) => { published.push(request); return { ok: true } })
+  let aircraft: AircraftView = {}
   const link = new DrcLinkController({
+    aircraft: () => aircraft, signoff: parseStickSignoff('0-91-1:10.01.0001'),
     session, publish, telemetry, clock: () => 1_700_000_000_000, monotonic: Date.now,
     runtime: id => id === 'control' ? runtime : undefined,
     transport: transportOptions => { options = transportOptions; return transport },
@@ -65,7 +69,8 @@ const setup = (brokerPatch: Partial<ConnectionProfile> = {}) => {
     uplink({ method: 'heart_beat', seq: lastSeq('heart_beat'), data: { timestamp: 1 } })
     expect(session.snapshot().phase).toBe('entered')
   }
-  return { states, session, published, frames, runtime, transport, telemetry, link, enter, input, grabs, grant, message, enterRequest, accept, uplink, lastSeq, enterAndBeat, options: () => options! }
+  const setAircraft = (patch: Partial<AircraftView>) => { aircraft = { ...aircraft, ...patch } }
+  return { setAircraft, states, session, published, frames, runtime, transport, telemetry, link, enter, input, grabs, grant, message, enterRequest, accept, uplink, lastSeq, enterAndBeat, options: () => options! }
 }
 
 describe('DRC real link controller', () => {
@@ -181,7 +186,7 @@ describe('DRC real link controller', () => {
     expect(published.filter(item => item.payload.includes('drc_mode_exit'))).toHaveLength(1)
   })
 
-  it('refuses to arm a real session and keeps emergency stop correlated by seq', async () => {
+  it('refuses to arm a real session without a passing gate and keeps emergency stop correlated by seq', async () => {
     const { enterAndBeat, session, frames, uplink } = setup()
     await enterAndBeat()
     const id = session.snapshot().sessionId!
@@ -310,5 +315,87 @@ describe('DRC real link controller', () => {
     expect(session.snapshot().reason).toBe('控制权已被现场遥控器接管')
     expect(await link.enter(input())).toEqual({ ok: false, error: '已有 DRC 会话、正在进入或正在恢复 WebDAV' })
     expect(grabs()).toHaveLength(1)
+  })
+
+  const CLOUD = '6a7bfe89-c386-4043-b600-b518e10096cc'
+  const ready = (epoch = 4, patch: Partial<AircraftView> = {}): Partial<AircraftView> => {
+    const s = <T>(value: T) => ({ value, epoch, at: Date.now() })
+    return {
+      aircraftSn: 'AIR-1', model: s('0-91-1'), firmware: s('10.01.0001'), modeCode: s(17), capacity: s(80),
+      lowThreshold: s(20), seriousThreshold: s(10), controlSource: s(CLOUD), ...patch,
+    }
+  }
+
+  it('arms a real session only when the gate passes and echoes the denial reason otherwise', async () => {
+    const { enterAndBeat, session, setAircraft } = setup()
+    await enterAndBeat()
+    const id = session.snapshot().sessionId!
+    expect(session.armBlocker(id)).toBe('未识别机场下的飞行器')
+    setAircraft(ready(4, { modeCode: { value: 3, epoch: 4, at: Date.now() } }))
+    expect(session.armBlocker(id)).toContain('手动飞行')
+    setAircraft({ modeCode: { value: 17, epoch: 4, at: Date.now() } })
+    expect(session.armBlocker(id)).toBeUndefined()
+    expect(session.arm(id)).toBe(true)
+  })
+
+  it('records the first post-grab cloud control source and stops with a pinned alert when it changes', async () => {
+    const { enterAndBeat, session, setAircraft, link } = setup()
+    await enterAndBeat()
+    const id = session.snapshot().sessionId!
+    vi.advanceTimersByTime(1)
+    setAircraft(ready())
+    link.observeControlSource('control', 'AIR-1', 4)
+    expect(session.arm(id)).toBe(true)
+    setAircraft({ controlSource: { value: 'A', epoch: 4, at: Date.now() } })
+    link.observeControlSource('control', 'AIR-1', 4)
+    expect(session.snapshot()).toMatchObject({ phase: 'entered', armed: false, alert: expect.stringContaining('控制源已变化') })
+    expect(session.snapshot().alert).toContain('只能确认控制权在某个云端，且抢权后未变化')
+    setAircraft({ controlSource: { value: CLOUD, epoch: 4, at: Date.now() } })
+    expect(session.armBlocker(id)).toBe('控制源不是云端或已变化')
+  })
+
+  it('treats a non-cloud first control source after the grab as a fault', async () => {
+    const { enterAndBeat, session, setAircraft, link } = setup()
+    await enterAndBeat()
+    vi.advanceTimersByTime(1)
+    setAircraft(ready(4, { controlSource: { value: 'B', epoch: 4, at: Date.now() } }))
+    link.observeControlSource('control', 'AIR-1', 4)
+    expect(session.snapshot().alert).toContain('控制源不是云端')
+  })
+
+  it('releases isolation only after a fresh drc_state=0 on the current epoch', async () => {
+    const { enterAndBeat, session, setAircraft, link, runtime } = setup()
+    await enterAndBeat()
+    const id = session.snapshot().sessionId!
+    expect(link.release(id).ok).toBe(false)
+    const stopping = session.stop('主动退出')
+    await vi.advanceTimersByTimeAsync(300)
+    await stopping
+    expect(session.snapshot().phase).toBe('fault')
+    const reject = '需等待机场新鲜上报 drc_state=0（未连接）后才能解除隔离'
+    expect(link.release(id)).toEqual({ ok: false, error: reject })
+    setAircraft({ drcState: { value: 2, epoch: 4, at: Date.now() } })
+    expect(link.release(id)).toEqual({ ok: false, error: reject })
+    setAircraft({ drcState: { value: 0, epoch: 3, at: Date.now() } })
+    expect(link.release(id)).toEqual({ ok: false, error: reject })
+    setAircraft({ drcState: { value: 0, epoch: 4, at: Date.now() - 2_001 } })
+    expect(link.release(id)).toEqual({ ok: false, error: reject })
+    runtime.epoch = 5
+    setAircraft({ drcState: { value: 0, epoch: 5, at: Date.now() } })
+    expect(link.release(id)).toEqual({ ok: true })
+    expect(session.snapshot()).toMatchObject({ phase: 'idle', reason: '机场已上报 DRC 未连接，已解除隔离' })
+    expect(link.owns(id)).toBe(false)
+  })
+
+  it('claims drc/up telemetry for the dock only while its dedicated link is active', async () => {
+    const { enterAndBeat, session, link } = setup()
+    expect(link.coversTelemetry('DOCK-1')).toBe(false)
+    await enterAndBeat()
+    expect(link.coversTelemetry('DOCK-1')).toBe(true)
+    expect(link.coversTelemetry('DOCK-2')).toBe(false)
+    const stopping = session.stop('主动退出')
+    await vi.advanceTimersByTimeAsync(300)
+    await stopping
+    expect(link.coversTelemetry('DOCK-1')).toBe(false)
   })
 })

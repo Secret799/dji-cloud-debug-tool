@@ -1,5 +1,7 @@
 import type { ConnectionProfile, MqttMessageRecord, OperationResult, PublishRequest } from '../shared/contracts'
 import { decodeDrcReply, DEFAULT_FRAME_OPTIONS, encodeDrcFrame, type DrcFrameOptions } from './drc-frames'
+import type { AircraftView } from './drc-aircraft-state'
+import { armGateDenial, isCloudControlSource, OSD_MAX_AGE_MS } from './drc-arm-gate'
 import type { DrcSession } from './drc-session'
 import { simulationBroker } from './drc-simulation'
 import { isDrcTelemetryMethod, type DrcTelemetrySource } from './drc-telemetry'
@@ -40,6 +42,8 @@ export interface DrcLinkDeps {
   publish: (request: PublishRequest) => Promise<OperationResult>
   telemetry: (source: DrcTelemetrySource, payload: Buffer, parsed: unknown) => void
   transport?: (options: DrcTransportOptions) => Transport
+  aircraft?: (profileId: string, gatewaySn: string) => AircraftView
+  signoff?: ReadonlySet<string>
   frameOptions?: DrcFrameOptions
   clock?: () => number
   monotonic?: () => number
@@ -51,6 +55,9 @@ interface Owned {
   bid: string
   enter?: Request
   exit?: Request & { expiresAt: number; settle: (confirmed: boolean) => void }
+  grabSentAt: number
+  controlSource?: string
+  controlSourceFault?: boolean
 }
 
 const matches = (request: Request | undefined, message: Envelope): boolean =>
@@ -61,6 +68,7 @@ export class DrcLinkController {
   private owned?: Owned
   private grab?: Request & { profileId: string; gatewaySn: string; epoch: number; settle: (result: 'ok' | 'rejected') => void }
   private entering = false
+  private grabSentAt = 0
   private readonly clock: () => number
   private readonly monotonic: () => number
 
@@ -118,7 +126,7 @@ export class DrcLinkController {
         write: frame => link.write(encodeDrcFrame(frame, this.clock(), this.deps.frameOptions ?? DEFAULT_FRAME_OPTIONS)),
         exit: () => this.exit(sessionId!),
         close: () => link.close(),
-      }, false)
+      }, () => this.armDenial(sessionId!))
       if (!sessionId) throw new Error('busy')
     } catch {
       transport?.close()
@@ -127,7 +135,8 @@ export class DrcLinkController {
       this.entering = false
     }
     const enter = { tid: crypto.randomUUID(), bid: crypto.randomUUID() }
-    this.owned = { sessionId, source, bid: enter.bid, enter }
+    this.owned = { sessionId, source, bid: enter.bid, enter, grabSentAt: this.grabSentAt }
+    this.syncControlSource(this.owned)
     const payload = JSON.stringify({
       ...enter,
       timestamp: this.clock(),
@@ -177,7 +186,7 @@ export class DrcLinkController {
         if (this.monotonic() >= exit.expiresAt) return false
         exit.settle(accepted)
         if (accepted) {
-          session.confirmExit(owned.sessionId)
+          session.release(owned.sessionId)
           this.owned = undefined
         }
       }
@@ -195,6 +204,70 @@ export class DrcLinkController {
     return true
   }
 
+  // 真实会话的解锁门禁：机况、电量、HMS、控制源与签核清单，全部取自主进程可信遥测。
+  armDenial(sessionId: string): string | undefined {
+    const owned = this.owned
+    if (owned?.sessionId !== sessionId) return 'DRC 会话已变化'
+    const runtime = this.deps.runtime(owned.source.profileId)
+    if (runtime?.status !== 'connected' || runtime.epoch !== owned.source.epoch) return '控制连接已变化'
+    this.syncControlSource(owned)
+    if (owned.controlSourceFault) return '控制源不是云端或已变化'
+    return armGateDenial({
+      now: this.monotonic(), epoch: owned.source.epoch, view: this.view(owned), signoff: this.deps.signoff ?? new Set(),
+      controlSourceBaseline: owned.controlSource,
+    })
+  }
+
+  // 常规链路 state 里的 control_source 更新后调用：首个抢权后新鲜值作基准，之后变化即一级停止并置顶提示。
+  observeControlSource(profileId: string, aircraftSn: string, epoch: number): void {
+    const owned = this.owned
+    if (owned?.source.profileId !== profileId || owned.source.epoch !== epoch || this.view(owned).aircraftSn !== aircraftSn) return
+    this.syncControlSource(owned)
+  }
+
+  // 故障隔离只在设备新鲜上报机场 drc_state=0（未连接）后才允许手动解除。
+  release(sessionId: string): OperationResult {
+    const owned = this.owned
+    const { session } = this.deps
+    if (owned?.sessionId !== sessionId || session.snapshot().phase !== 'fault') return { ok: false, error: '没有需要解除隔离的真实 DRC 会话' }
+    const runtime = this.deps.runtime(owned.source.profileId)
+    const drcState = this.view(owned).drcState
+    if (runtime?.status !== 'connected' || drcState?.epoch !== runtime.epoch || drcState.value !== 0
+      || this.monotonic() - drcState.at > OSD_MAX_AGE_MS) {
+      return { ok: false, error: '需等待机场新鲜上报 drc_state=0（未连接）后才能解除隔离' }
+    }
+    if (!session.release(sessionId, '机场已上报 DRC 未连接，已解除隔离')) return { ok: false, error: '会话状态已变化' }
+    this.owned = undefined
+    return { ok: true }
+  }
+
+  // 专用链路活跃时，同一机场经常规链路收到的 drc/up 遥测不再投影，避免重复计数。
+  coversTelemetry(gatewaySn: string): boolean {
+    const owned = this.owned
+    const { phase, sessionId } = this.deps.session.snapshot()
+    return Boolean(owned && owned.source.gatewaySn === gatewaySn && sessionId === owned.sessionId && phase !== 'fault' && phase !== 'idle')
+  }
+
+  private view(owned: Owned): AircraftView {
+    return this.deps.aircraft?.(owned.source.profileId, owned.source.gatewaySn) ?? {}
+  }
+
+  private syncControlSource(owned: Owned): void {
+    const latest = this.view(owned).controlSource
+    if (!latest || latest.epoch !== owned.source.epoch || latest.at < owned.grabSentAt || owned.controlSourceFault) return
+    if (owned.controlSource === undefined) {
+      if (isCloudControlSource(latest.value)) owned.controlSource = latest.value
+      else this.controlSourceFault(owned, '控制源不是云端（遥控器或未知格式），已停止杆量')
+    } else if (latest.value !== owned.controlSource) {
+      this.controlSourceFault(owned, '控制源已变化，已停止杆量；本工具只能确认控制权在某个云端，且抢权后未变化')
+    }
+  }
+
+  private controlSourceFault(owned: Owned, alert: string): void {
+    owned.controlSourceFault = true
+    if (this.deps.session.snapshot().sessionId === owned.sessionId) this.deps.session.raiseAlert(alert)
+  }
+
   private grabAuthority(profileId: string, gatewaySn: string, epoch: number): Promise<string | undefined> {
     const request = { tid: crypto.randomUUID(), bid: crypto.randomUUID() }
     return new Promise(resolve => {
@@ -206,6 +279,7 @@ export class DrcLinkController {
       }
       this.grab = { ...request, profileId, gatewaySn, epoch, settle: result => finish(result === 'ok' ? undefined : '设备拒绝飞行控制权请求，未进入 DRC') }
       const payload = JSON.stringify({ ...request, timestamp: this.clock(), method: 'flight_authority_grab', data: {} })
+      this.grabSentAt = this.monotonic()
       void this.services(profileId, gatewaySn, payload).then(sent => { if (!sent) finish('飞行控制权请求未能下发，未进入 DRC') })
     })
   }

@@ -179,7 +179,9 @@ export const validateDrcSimulation = (value: unknown): DrcSimulationRequest => {
   requireOnlyKeys(request, action === 'renew' ? ['action', 'sessionId', 'version'] : ['action', 'sessionId'], 'DRC 模拟请求')
   const sessionId = requireOpaqueId(request.sessionId, '会话 ID')
   if (action === 'renew') return { action, sessionId, version: requireInteger(request.version, '租约版本', 0, Number.MAX_SAFE_INTEGER) }
-  if (action === 'arm' || action === 'exit' || action === 'pause' || action === 'stop' || action === 'landing') return { action, sessionId }
+  if (action === 'arm' || action === 'exit' || action === 'pause' || action === 'stop' || action === 'landing' || action === 'release') {
+    return { action, sessionId }
+  }
   throw new IpcValidationError('DRC 模拟动作无效')
 }
 

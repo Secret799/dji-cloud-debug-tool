@@ -81,6 +81,7 @@ describe('IPC validation', () => {
     expect(() => validateDrcLinkAction(start)).toThrow('真实 DRC 须先准备进入并确认')
     const stop = { action: 'stop', sessionId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' }
     expect(validateDrcLinkAction(stop)).toEqual(stop)
+    expect(validateDrcLinkAction({ ...stop, action: 'release' })).toEqual({ ...stop, action: 'release' })
   })
   it('accepts only integer osd/hsi frequencies within 1..30 for prepare-enter', () => {
     const prepare = { profileId: 'main', gatewaySn: 'DOCK-1', brokerProfileId: 'broker', osdFrequency: 1, hsiFrequency: 30 }

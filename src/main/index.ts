@@ -61,6 +61,8 @@ import { beginSimulation, simulationBroker } from './drc-simulation'
 import { DRC_LINK_DISABLED, drcLinkAllowed, DrcLinkController } from './drc-link'
 import { DrcEnterConfirmations, resolveDrcEnter } from './drc-enter-confirm'
 import { DrcTelemetryBatcher } from './drc-telemetry'
+import { AircraftStateTracker } from './drc-aircraft-state'
+import { parseStickSignoff } from './drc-arm-gate'
 import { ProfileStore } from './profile-store'
 import { MediaServerStore } from './media-server-store'
 import { MediaServerManager } from './media-server-manager'
@@ -131,7 +133,15 @@ const drcTelemetry = new DrcTelemetryBatcher((batch) => {
   }
 })
 const drcEnterConfirmations = new DrcEnterConfirmations()
+// 主进程可信机况，仅在真实 DRC 开关打开时解析，供解锁门禁与解除隔离使用。
+const aircraftState = new AircraftStateTracker(
+  (profileId) => mqttManager?.getProfile(profileId),
+  undefined,
+  (profileId, sn, epoch) => drcLink.observeControlSource(profileId, sn, epoch),
+)
 const drcLink = new DrcLinkController({
+  aircraft: (profileId, gatewaySn) => aircraftState.view(profileId, gatewaySn),
+  signoff: parseStickSignoff(process.env.DJI_STUDIO_DRC_STICK_SIGNOFF),
   session: drcSession,
   runtime: (profileId) => mqttManager?.getRuntime().find(runtime => runtime.profileId === profileId),
   publish: (request) => mqttManager.publish(request),
@@ -383,9 +393,14 @@ const registerIpc = (): void => {
       }
       if (request.action === 'exit') { await drcSession.stop('主动退出'); return { ok: true } }
       if (request.action === 'pause') { drcSession.pause('主动停止'); return { ok: true } }
-      if (real && (request.action === 'arm' || request.action === 'renew')) return { ok: false, error: '真实链路暂不开放杆量' }
-      if (request.action === 'arm') return { ok: drcSession.arm(request.sessionId) }
-      if (request.action === 'renew') return { ok: drcSession.renew(request.sessionId, request.version) }
+      if (request.action === 'release') return real ? drcLink.release(request.sessionId) : { ok: false, error: '模拟会话无需解除隔离' }
+      if (request.action === 'arm') {
+        const denial = drcSession.armBlocker(request.sessionId)
+        return denial ? { ok: false, error: denial } : { ok: drcSession.arm(request.sessionId) }
+      }
+      if (request.action === 'renew') {
+        return drcSession.renew(request.sessionId, request.version) ? { ok: true } : { ok: false, error: drcSession.snapshot().reason ?? '续租未生效' }
+      }
       return { ok: drcSession.emergency(request.sessionId, request.action) !== undefined }
     } catch {
       return { ok: false, error: 'DRC 请求无效；Broker 只支持 TCP 或 TLS 的 MQTT' }
@@ -818,6 +833,10 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
 
   profileStore = new ProfileStore()
   mqttManager = new MqttConnectionManager((event) => {
+    if (drcLinkEnabled && event.type === 'message' && event.message.direction === 'in') {
+      const runtime = mqttManager.getRuntime().find(item => item.profileId === event.profileId)
+      if (runtime?.status === 'connected') aircraftState.observe(event.profileId, runtime.epoch, event.message)
+    }
     if (event.type === 'status') {
       drcTelemetry.clearProfile(event.profileId)
       drcSession.connectionChanged(event.profileId, event.epoch, event.status === 'connected')
@@ -834,9 +853,12 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
     }
   }, (profileId) => {
     drcTelemetry.clearProfile(profileId)
+    aircraftState.clearProfile(profileId)
     return drcSession.beforeDisconnect(profileId)
   }, (source, payload, parsed) => {
-    if (mainWindow && !mainWindow.isDestroyed() && !quitCleanupStarted) drcTelemetry.offer(source, payload, parsed)
+    if (mainWindow && !mainWindow.isDestroyed() && !quitCleanupStarted && !drcLink.coversTelemetry(source.gatewaySn)) {
+      drcTelemetry.offer(source, payload, parsed)
+    }
   })
   mediaServerStore = new MediaServerStore()
   mediaServerManager = new MediaServerManager(mediaServerStore, (runtime) => {
