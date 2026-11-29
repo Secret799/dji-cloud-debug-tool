@@ -6,6 +6,7 @@ import type {
   DeviceArchive,
   DjiDesktopApi,
   DrcSnapshot,
+  FlyToSnapshot,
   DrcTelemetryBatch,
   ExportMessageOptions,
   FirmwareUploadProgress,
@@ -32,6 +33,17 @@ import type {
 } from '../shared/contracts'
 
 const api: DjiDesktopApi = {
+  flyTo: {
+    runtime: () => ipcRenderer.invoke(IPC_CHANNELS.flyToRuntime),
+    prepare: (request) => ipcRenderer.invoke(IPC_CHANNELS.flyToPrepare, request),
+    submit: (confirmId) => ipcRenderer.invoke(IPC_CHANNELS.flyToSubmit, confirmId),
+    release: (taskId) => ipcRenderer.invoke(IPC_CHANNELS.flyToRelease, taskId),
+    onProgress: (listener) => {
+      const handler = (_event: Electron.IpcRendererEvent, snapshot: FlyToSnapshot) => listener(snapshot)
+      ipcRenderer.on(IPC_CHANNELS.flyToProgress, handler)
+      return () => ipcRenderer.removeListener(IPC_CHANNELS.flyToProgress, handler)
+    },
+  },
   drc: {
     runtime: () => ipcRenderer.invoke(IPC_CHANNELS.drcRuntime),
     simulate: (request) => ipcRenderer.invoke(IPC_CHANNELS.drcSimulate, request),

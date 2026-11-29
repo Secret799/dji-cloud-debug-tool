@@ -44,11 +44,15 @@ try {
     link: await window.djiApi.drc.link({ action: 'start', profileId: 'smoke', brokerProfileId: 'smoke', gatewaySn: 'SMOKE' }),
     prepare: await window.djiApi.drc.prepareEnter({ profileId: 'smoke', gatewaySn: 'SMOKE', brokerProfileId: 'smoke', osdFrequency: 10, hsiFrequency: 1 }),
     enter: await window.djiApi.drc.enter('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'),
+    flyToRuntime: await window.djiApi.flyTo.runtime(),
+    flyToPrepare: await window.djiApi.flyTo.prepare({ kind: 'stop', profileId: 'smoke', gatewaySn: 'SMOKE', taskId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' }),
+    flyToSubmit: await window.djiApi.flyTo.submit('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'),
   }))
   if (drc.runtime.phase !== 'idle' || drc.runtime.linkEnabled !== false || drc.start.ok || drc.start.error !== 'DRC 模拟默认关闭') {
     errors.push('drc: simulation IPC must fail closed by default')
   }
-  for (const key of ['link', 'prepare', 'enter']) {
+  if (drc.flyToRuntime.enabled !== false || drc.flyToRuntime.task) errors.push('flyto: runtime must report the switch off and no task')
+  for (const key of ['link', 'prepare', 'enter', 'flyToPrepare', 'flyToSubmit']) {
     if (drc[key].ok || drc[key].error !== '真实 DRC 默认关闭') errors.push(`drc: real ${key} IPC must fail closed by default`)
   }
 

@@ -8,6 +8,8 @@ import {
   validateDrcLinkAction,
   validateDrcPrepareEnter,
   validateDrcSimulation,
+  validateFlyToPrepare,
+  validateFlyToTaskId,
   validateExportMessageOptions,
   validateFirmwareUploadRequest,
   validateMapTileSource,
@@ -104,6 +106,24 @@ describe('IPC validation', () => {
     for (const invalid of [{ ...prepare, password: 'fixture' }, { ...prepare, gatewaySn: 'DOCK/+' }, Object.create(prepare), []]) {
       expect(() => validateDrcPrepareEnter(invalid)).toThrow()
     }
+  })
+  it('validates FlyTo prepare requests: one WGS84 point, ellipsoid height 2–10000 m, integer speed 1–15', () => {
+    const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+    const start = { kind: 'start', profileId: 'p', gatewaySn: 'DOCK-1', target: { latitude: -90, longitude: 180, height: 2 }, maxSpeed: 1 }
+    expect(validateFlyToPrepare(start)).toEqual(start)
+    expect(validateFlyToPrepare({ ...start, target: { latitude: 90, longitude: -180, height: 10_000 }, maxSpeed: 15 })).toMatchObject({ maxSpeed: 15 })
+    const update = { ...start, kind: 'update', taskId: id }
+    expect(validateFlyToPrepare(update)).toEqual(update)
+    expect(validateFlyToPrepare({ kind: 'stop', profileId: 'p', gatewaySn: 'DOCK-1', taskId: id })).toEqual({ kind: 'stop', profileId: 'p', gatewaySn: 'DOCK-1', taskId: id })
+    for (const invalid of [
+      { ...start, target: { ...start.target, latitude: 90.000001 } }, { ...start, target: { ...start.target, longitude: -180.1 } },
+      { ...start, target: { ...start.target, height: 1.9 } }, { ...start, target: { ...start.target, height: 10_000.1 } },
+      { ...start, target: { ...start.target, height: Number.NaN } }, { ...start, maxSpeed: 0 }, { ...start, maxSpeed: 16 }, { ...start, maxSpeed: 2.5 },
+      { ...start, flyToId: id }, { ...start, topic: 'x' }, { ...start, target: [start.target] }, { ...start, target: { ...start.target, alt: 1 } },
+      { ...start, kind: 'takeoff' }, { ...update, taskId: 'other' }, { ...start, gatewaySn: 'DOCK/+' }, { kind: 'stop', profileId: 'p', gatewaySn: 'DOCK-1', taskId: id, data: {} },
+    ]) expect(() => validateFlyToPrepare(invalid)).toThrow()
+    expect(validateFlyToTaskId(id)).toBe(id)
+    expect(() => validateFlyToTaskId('fly-1')).toThrow()
   })
   it('accepts only an opaque UUID as the DRC confirm ID', () => {
     const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
