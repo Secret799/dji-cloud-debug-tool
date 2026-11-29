@@ -30,6 +30,7 @@ import type {
   DjiDevice,
   DrcSnapshot,
   DrcTelemetryBatch,
+  FlyToSnapshot,
   MediaServerProfile,
   MediaServerRuntime,
   MqttMessageRecord,
@@ -67,6 +68,7 @@ import {
 import { MapView } from './views/MapView'
 import { MediaCenter } from './views/MediaCenter'
 import { Overview } from './views/Overview'
+import type { FlyToDraft } from './lib/fly-to'
 import { ErrorCodeManager } from './views/ErrorCodeManager'
 import { SettingsCenter, type SettingsSection } from './views/SettingsCenter'
 import { errorCodeStats, formatServiceError } from './lib/dji-error-codes'
@@ -180,6 +182,9 @@ export default function App() {
   const [profiles, setProfiles] = useState<ConnectionProfile[]>([])
   const [drcState, setDrcState] = useState<DrcSnapshot>({ phase: 'idle', armed: false })
   const [drcLinkEnabled, setDrcLinkEnabled] = useState(false)
+  const [flyToSnapshot, setFlyToSnapshot] = useState<FlyToSnapshot>({})
+  const [flyToEnabled, setFlyToEnabled] = useState(false)
+  const [flyToDraft, setFlyToDraft] = useState<FlyToDraft>()
   const [drcTelemetry, setDrcTelemetry] = useState<Record<string, { batch: DrcTelemetryBatch; receivedAt: number }>>({})
   const profilesRef = useRef<ConnectionProfile[]>([])
   const [activeProfileId, setActiveProfileId] = useState('')
@@ -945,9 +950,19 @@ export default function App() {
         return next
       })
     })
+    let flyToPushed = false
+    void window.djiApi.flyTo.runtime().then(({ enabled, ...snapshot }) => {
+      setFlyToEnabled(enabled)
+      if (!flyToPushed) setFlyToSnapshot(snapshot)
+    }).catch(() => undefined)
+    const offFlyTo = window.djiApi.flyTo.onProgress((snapshot) => {
+      flyToPushed = true
+      setFlyToSnapshot(snapshot)
+    })
     return () => {
       offState()
       offTelemetry()
+      offFlyTo()
     }
   }, [])
 
@@ -1727,6 +1742,7 @@ export default function App() {
                 responderTemplates={responderTemplateConfig}
                 autoResponderEnabled={autoResponderEnabled[activeProfile.id]}
                 onAutoResponderChange={(enabled) => setAutoResponder(activeProfile.id, enabled)}
+                flyTo={{ snapshot: flyToSnapshot, enabled: flyToEnabled, draft: flyToDraft, onDiscardDraft: () => setFlyToDraft(undefined) }}
                 drc={{
                   state: drcState,
                   linkEnabled: drcLinkEnabled,
@@ -1744,6 +1760,7 @@ export default function App() {
                   setSelectedDeviceSn(sn)
                   setActiveView('overview')
                 }}
+                onFlyToDraft={setFlyToDraft}
               />
             )}
             {activeView === 'media' && (

@@ -304,6 +304,7 @@ describe('Overview DJI field presentation', () => {
       transactions={[]}
       onPublish={async () => ({ ok: true })}
       drc={{ state: { phase: 'idle', armed: false }, linkEnabled, telemetry: {}, brokers: [] }}
+      flyTo={{ snapshot: {}, enabled: linkEnabled, draft: { latitude: 22.5, longitude: 113.9 } }}
     />,
   )
 
@@ -315,6 +316,15 @@ describe('Overview DJI field presentation', () => {
       expect(markup).not.toContain('drc-control-panel')
     }
     for (const model of ['s24m4', undefined]) expect(renderDrcTab(model, true)).not.toContain('实时飞控')
+  })
+
+  it('offers the FlyTo tab for DJI Dock 2/3 only, unmounted until opened, and greys it out when the switch is off', () => {
+    const on = renderDrcTab('dock3', true)
+    expect(on).toContain('<span>指点飞行</span>')
+    expect(on).not.toContain('flyto-panel')
+    expect(on).not.toContain('地图草稿')
+    expect(renderDrcTab('s24m4', true)).not.toContain('指点飞行')
+    expect(renderDrcTab('dock2', false)).toMatch(/class="drc-tab-disabled" title="指点飞行默认关闭：仅开发版设置 DJI_STUDIO_ENABLE_DRC=1 后可用">.*<span>指点飞行<\/span><small>关闭<\/small>/)
   })
 
   it('greys out the live flight tab with the reason when the real link switch is off', () => {

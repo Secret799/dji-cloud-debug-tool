@@ -51,6 +51,7 @@ import type {
   TelemetryTabKind,
   DrcSnapshot,
   DrcTelemetryBatch,
+  FlyToSnapshot,
 } from '../../../shared/contracts'
 import {
   DJI_DOCK2_PROPERTY_DOC_DATE,
@@ -108,6 +109,8 @@ import {
 import { CommandCenter } from './CommandCenter'
 import { DrcControlPanel } from './DrcControlPanel'
 import { drcEntry } from '../lib/drc-panel'
+import { FLYTO_DISABLED_REASON, type FlyToDraft } from '../lib/fly-to'
+import { FlyToPanel } from './FlyToPanel'
 import { DeviceTrace, type TraceFocus } from './DeviceTrace'
 import { RemoteLogCenter } from './RemoteLogCenter'
 import { FirmwareUpgradeCenter } from './FirmwareUpgradeCenter'
@@ -160,6 +163,7 @@ interface OverviewProps {
   responderTemplates?: Record<string, Record<string, unknown>>
   autoResponderEnabled?: boolean
   onAutoResponderChange?: (enabled: boolean) => void
+  flyTo?: { snapshot: FlyToSnapshot; enabled: boolean; draft?: FlyToDraft; onDiscardDraft?: () => void }
   drc?: {
     state: DrcSnapshot
     linkEnabled: boolean
@@ -580,7 +584,7 @@ export function CommandHistory({
   )
 }
 
-type WorkbenchTab = 'remote' | 'payload' | 'events' | 'logs' | 'firmware' | 'wayline' | 'trace' | 'commands' | 'drc'
+type WorkbenchTab = 'remote' | 'payload' | 'events' | 'logs' | 'firmware' | 'wayline' | 'trace' | 'commands' | 'drc' | 'flyto'
 
 const deviceTypeCopy = {
   dock: { label: '机场', model: 'DJI Dock', icon: RadioTower },
@@ -1450,6 +1454,7 @@ export function Overview({
   autoResponderEnabled = false,
   onAutoResponderChange,
   drc,
+  flyTo,
 }: OverviewProps) {
   const [activeTab, setActiveTab] = useState<WorkbenchTab>('remote')
   const [localTraceFocus, setLocalTraceFocus] = useState<TraceFocus>()
@@ -1696,11 +1701,14 @@ export function Overview({
   const supportsFirmwareUpgrade = deviceType === 'dock' && gatewayCapabilities.firmwareUpgrade
   // 实时飞控只对已保存的 DJI Dock 2/3 显示；SuperDock 不开放。开关关闭时仍显示页签，但灰显并在页内写原因。
   const drcTab = drcEntry(configured, drc?.linkEnabled ?? false)
+  // 指点飞行与实时飞控同一机型门禁与开关，SuperDock 不开放。
+  const flyToTab = drcEntry(configured, flyTo?.enabled ?? false)
   const tabs: { id: WorkbenchTab; label: string; icon: typeof Activity; count?: number }[] = [
     { id: 'remote', label: '遥测', icon: Activity },
     { id: 'events', label: '事件', icon: Bell, count: eventActivities.length },
     { id: 'commands', label: '指令', icon: Command },
     { id: 'drc', label: '实时飞控', icon: Gamepad2 },
+    { id: 'flyto', label: '指点飞行', icon: MapPin },
     { id: 'payload', label: '负载', icon: Box, count: payloadIndexes.length },
     { id: 'trace', label: '报文', icon: MessagesSquare, count: deviceRecords.length },
     { id: 'logs', label: '远程日志', icon: FileArchive },
@@ -1715,8 +1723,9 @@ export function Overview({
         && (tab.id !== 'firmware' || supportsFirmwareUpgrade)
         && (tab.id !== 'wayline' || deviceType === 'dock' && gatewayCapabilities.wayline)
         && (tab.id !== 'drc' || Boolean(drc) && drcTab.visible)
+        && (tab.id !== 'flyto' || Boolean(flyTo) && flyToTab.visible)
       ))
-    : tabs.filter((tab) => tab.id !== 'drc' && tab.id !== 'commands' && tab.id !== 'payload' && tab.id !== 'logs' && tab.id !== 'firmware' && tab.id !== 'wayline')
+    : tabs.filter((tab) => tab.id !== 'drc' && tab.id !== 'flyto' && tab.id !== 'commands' && tab.id !== 'payload' && tab.id !== 'logs' && tab.id !== 'firmware' && tab.id !== 'wayline')
   const visibleTabs = deviceType === 'aircraft'
     ? configuredTabs.filter((tab) => tab.id === 'remote' || tab.id === 'trace')
     : deviceType === 'dock'
@@ -2207,12 +2216,13 @@ export function Overview({
         <nav className="device-tabs" aria-label="设备功能">
           {visibleTabs.map((tab) => {
             const Icon = tab.icon
-            const drcOff = tab.id === 'drc' && drcTab.visible && !drcTab.enabled
+            const entry = tab.id === 'drc' ? drcTab : tab.id === 'flyto' ? flyToTab : undefined
+            const drcOff = Boolean(entry?.visible && !entry.enabled)
             return (
               <button
                 key={tab.id}
                 className={[activeWorkbenchTab === tab.id ? 'active' : '', drcOff ? 'drc-tab-disabled' : ''].filter(Boolean).join(' ')}
-                title={drcOff && drcTab.visible ? drcTab.reason : undefined}
+                title={drcOff ? (tab.id === 'flyto' ? FLYTO_DISABLED_REASON : drcTab.visible ? drcTab.reason : undefined) : undefined}
                 onClick={() => setActiveTab(tab.id)}
               >
                 <Icon size={16} /><span>{tab.label}</span>
@@ -2403,6 +2413,17 @@ export function Overview({
               responderTemplates={responderTemplates}
               autoResponderEnabled={autoResponderEnabled}
               onAutoResponderChange={onAutoResponderChange}
+            />
+          )}
+          {activeWorkbenchTab === 'flyto' && flyTo && (
+            <FlyToPanel
+              key={`${profile.id}:${deviceSn}`}
+              profileId={profile.id}
+              gatewaySn={deviceSn}
+              snapshot={flyTo.snapshot}
+              enabled={flyToTab.visible && flyToTab.enabled}
+              draft={flyTo.draft}
+              onDiscardDraft={flyTo.onDiscardDraft}
             />
           )}
           {activeWorkbenchTab === 'drc' && drc && (
