@@ -63,6 +63,20 @@ describe('aircraft state tracker', () => {
     expect(superdock.tracker.view('p', 'DOCK-1').aircraftSn).toBeUndefined()
   })
 
+  it('records an empty HMS list as received and needs a fresh list after reconnect', () => {
+    const { tracker, send, topo } = setup()
+    expect(tracker.view('p', 'DOCK-1').hmsBlocking).toBeUndefined()
+    send('thing/product/DOCK-1/events', { method: 'hms', data: { list: [] } })
+    expect(tracker.view('p', 'DOCK-1').hmsBlocking).toEqual({ value: false, epoch: 1, at: 100 })
+    send('thing/product/DOCK-1/events', { method: 'hms', data: { list: [{ level: 2, device_type: '0-91-1' }] } })
+    expect(tracker.view('p', 'DOCK-1').hmsBlocking?.value).toBe(true)
+    tracker.clearProfile('p')
+    topo([{ sn: 'AIR-1', domain: '0', type: 91, sub_type: 1 }])
+    expect(tracker.view('p', 'DOCK-1').hmsBlocking).toBeUndefined()
+    send('thing/product/DOCK-1/events', { method: 'hms', data: { list: [] } }, false, 2)
+    expect(tracker.view('p', 'DOCK-1').hmsBlocking).toEqual({ value: false, epoch: 2, at: 100 })
+  })
+
   it('clears a profile on disconnect', () => {
     const { tracker, send, topo } = setup()
     topo([{ sn: 'AIR-1', domain: '0', type: 91, sub_type: 1 }])
