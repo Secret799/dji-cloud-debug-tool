@@ -62,6 +62,7 @@ import { DRC_LINK_DISABLED, drcLinkAllowed, DrcLinkController } from './drc-link
 import { DrcEnterConfirmations, resolveDrcEnter } from './drc-enter-confirm'
 import { DrcTelemetryBatcher } from './drc-telemetry'
 import { AircraftStateTracker } from './drc-aircraft-state'
+import { DrcKeyTracker } from './drc-keys'
 import { parseStickSignoff } from './drc-arm-gate'
 import { ProfileStore } from './profile-store'
 import { MediaServerStore } from './media-server-store'
@@ -122,11 +123,12 @@ let screenLocked = false
 let suspended = false
 const drcWindowFocused = (): boolean => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()
   && mainWindow.isVisible() && !mainWindow.isMinimized() && !screenLocked && !suspended && !quitCleanupStarted)
+const drcKeys = new DrcKeyTracker()
 const drcSession = new DrcSession((state) => {
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
     mainWindow.webContents.send(IPC_CHANNELS.drcState, state)
   }
-}, undefined, drcWindowFocused)
+}, undefined, drcWindowFocused, (codes) => drcKeys.matches(codes))
 const drcTelemetry = new DrcTelemetryBatcher((batch) => {
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
     mainWindow.webContents.send(IPC_CHANNELS.drcTelemetry, batch)
@@ -318,13 +320,18 @@ const createWindow = (): void => {
   window.once('ready-to-show', () => {
     if (!window.isDestroyed()) window.show()
   })
-  const pauseDrc = () => { if (mainWindow === window) drcSession.pause('窗口离开前台', true) }
+  const pauseDrc = () => {
+    drcKeys.clear()
+    if (mainWindow === window) drcSession.pause('窗口离开前台', true)
+  }
+  window.webContents.on('before-input-event', (_event, input) => { if (mainWindow === window) drcKeys.observe(input) })
   window.on('blur', pauseDrc)
   window.on('hide', pauseDrc)
   window.on('minimize', pauseDrc)
   window.on('focus', () => { if (drcWindowFocused()) drcSession.foreground() })
   window.on('close', () => { if (mainWindow === window) void drcSession.stop('窗口正在关闭') })
   window.webContents.on('render-process-gone', () => {
+    drcKeys.clear()
     if (mainWindow !== window) return
     drcTelemetry.clear()
     void drcSession.stop('渲染进程已退出')
@@ -399,7 +406,8 @@ const registerIpc = (): void => {
         return denial ? { ok: false, error: denial } : { ok: drcSession.arm(request.sessionId) }
       }
       if (request.action === 'renew') {
-        return drcSession.renew(request.sessionId, request.version) ? { ok: true } : { ok: false, error: drcSession.snapshot().reason ?? '续租未生效' }
+        const { pressedCodes, axes, deadman } = request
+        return drcSession.renew(request.sessionId, request.version, { pressedCodes, axes, deadman }) ? { ok: true } : { ok: false, error: drcSession.snapshot().reason ?? '续租未生效' }
       }
       return { ok: drcSession.emergency(request.sessionId, request.action) !== undefined }
     } catch {
@@ -908,8 +916,8 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
   registerMapTileProtocol(mapTileProtocolHandler)
   registerIpc()
   createWindow()
-  powerMonitor.on('lock-screen', () => { screenLocked = true; drcSession.pause('系统锁屏', true) })
-  powerMonitor.on('suspend', () => { suspended = true; void drcSession.stop('系统休眠') })
+  powerMonitor.on('lock-screen', () => { screenLocked = true; drcKeys.clear(); drcSession.pause('系统锁屏', true) })
+  powerMonitor.on('suspend', () => { suspended = true; drcKeys.clear(); void drcSession.stop('系统休眠') })
   powerMonitor.on('unlock-screen', () => { screenLocked = false; if (drcWindowFocused()) drcSession.foreground() })
   powerMonitor.on('resume', () => { suspended = false; if (drcWindowFocused()) drcSession.foreground() })
   setTimeout(() => void appUpdateManager.check(), 5_000)

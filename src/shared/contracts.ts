@@ -232,9 +232,17 @@ export interface DrcSnapshot {
   alert?: string
 }
 
+// 归一化杆量 [-1,1]；主进程再按签核限幅换算为官方通道值。
+export interface DrcStickAxes {
+  roll: number
+  pitch: number
+  throttle: number
+  yaw: number
+}
+
 export type DrcSimulationRequest =
   | { action: 'start'; profileId: string; brokerProfileId: string; gatewaySn: string }
-  | { action: 'renew'; sessionId: string; version: number }
+  | { action: 'renew'; sessionId: string; version: number; pressedCodes?: string[]; axes?: DrcStickAxes; deadman?: boolean }
   | { action: 'arm' | 'pause' | 'exit' | 'stop' | 'landing' | 'release'; sessionId: string }
 
 export type DrcLinkRequest = Exclude<DrcSimulationRequest, { action: 'start' }>

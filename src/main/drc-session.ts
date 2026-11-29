@@ -1,10 +1,13 @@
 import { mqttJsonMethod } from '../shared/drc-guard'
-import type { DrcSnapshot, MqttMessageRecord, OperationResult } from '../shared/contracts'
+import type { DrcSnapshot, DrcStickAxes, MqttMessageRecord, OperationResult } from '../shared/contracts'
+import { MAX_NON_NEUTRAL_MS } from '../shared/drc-keys'
+import { DEFAULT_STICK_LIMITS, STICK_NEUTRAL, stickChannels, type DrcStickLimits } from './drc-frames'
 
 export type { DrcSnapshot } from '../shared/contracts'
 type Action = 'stop' | 'landing'
 type Target = { profileId: string; gatewaySn: string; epoch: number }
-export type DrcFrame = { kind: 'heartbeat' | 'neutral' | Action; seq: number }
+export type DrcFrame = { kind: 'heartbeat' | 'neutral' | 'stick' | Action; seq: number; channels?: DrcStickAxes }
+export type DrcRenewInput = { pressedCodes?: readonly string[]; axes?: DrcStickAxes; deadman?: boolean }
 export interface DrcLink {
   write(frame: DrcFrame): boolean
   exit(): Promise<boolean>
@@ -27,7 +30,15 @@ interface Active {
   heartbeatAt: number
   nextHeartbeatAt: number
   pending: Map<Action, { seq: number; expiresAt: number }>
+  channels: DrcStickAxes
+  nonNeutralSince?: number
+  lastStickAt: number
 }
+
+const NEUTRAL_CHANNELS: DrcStickAxes = { roll: STICK_NEUTRAL, pitch: STICK_NEUTRAL, throttle: STICK_NEUTRAL, yaw: STICK_NEUTRAL }
+// 设计标称 8 Hz；相邻两帧超过 200 ms（低于 5 Hz）即停发，不追补。
+export const STICK_INTERVAL_MS = 125
+export const STICK_MAX_GAP_MS = 200
 
 const restoreError = 'DRC 会话未确认结束，不能恢复 WebDAV 备份'
 const runningDeadlineMs = 3_000
@@ -38,6 +49,7 @@ export class DrcSession {
   private sequence = 0
   private heartbeatTimer?: ReturnType<typeof setTimeout>
   private leaseTimer?: ReturnType<typeof setTimeout>
+  private stickTimer?: ReturnType<typeof setTimeout>
   private backgroundTimer?: ReturnType<typeof setTimeout>
   private finishing?: Promise<void>
   private restoring = false
@@ -46,6 +58,8 @@ export class DrcSession {
     private readonly onChange: (state: DrcSnapshot) => void,
     private readonly now = () => performance.now(),
     private readonly canArm: (target: Target) => boolean = () => false,
+    private readonly keysMatch: (codes: readonly string[]) => boolean = () => true,
+    private readonly limits: DrcStickLimits = DEFAULT_STICK_LIMITS,
   ) {}
 
   snapshot(): DrcSnapshot { return { ...this.state } }
@@ -59,7 +73,7 @@ export class DrcSession {
     const active: Active = {
       id: crypto.randomUUID(), target: { ...target }, link, accepted: false, armGate, takenOver: false, linkLost: false,
       version: -1, enteredDeadline: this.now() + 12_000, leaseDeadline: 0,
-      heartbeatAt: 0, nextHeartbeatAt: this.now(), pending: new Map(),
+      heartbeatAt: 0, nextHeartbeatAt: this.now(), pending: new Map(), channels: NEUTRAL_CHANNELS, lastStickAt: 0,
     }
     this.current = active
     this.setState('entering')
@@ -111,12 +125,16 @@ export class DrcSession {
   arm(id: string): boolean {
     const active = this.current
     if (!active || this.armBlocker(id) !== undefined) return false
+    active.channels = NEUTRAL_CHANNELS
+    active.nonNeutralSince = undefined
     this.setState('entered', true)
     this.scheduleLease(active)
+    this.sendStick(active)
     return true
   }
 
-  renew(id: string, version: number): boolean {
+  // 续租同时携带按键快照与杆量；快照须与主进程观测一致，杆量经二次限幅后由 8 Hz 循环发送。
+  renew(id: string, version: number, input: DrcRenewInput = {}): boolean {
     const active = this.current
     if (!active || active.id !== id || !this.state.armed) return false
     const denial = this.now() >= active.leaseDeadline ? '杆量租约超时' : !this.canArm(active.target) ? '窗口不在前台' : active.armGate()
@@ -125,6 +143,19 @@ export class DrcSession {
       return false
     }
     if (!Number.isSafeInteger(version) || version <= active.version) return false
+    if (!this.keysMatch(input.pressedCodes ?? [])) {
+      this.pause('按键状态与主进程不一致')
+      return false
+    }
+    const channels = input.deadman && input.axes ? stickChannels(input.axes, this.limits) : NEUTRAL_CHANNELS
+    if (!channels) {
+      this.pause('杆量数值无效')
+      return false
+    }
+    const neutral = Object.values(channels).every(value => value === STICK_NEUTRAL)
+    active.nonNeutralSince = neutral ? undefined : active.nonNeutralSince ?? this.now()
+    if (this.nonNeutralTooLong(active)) return false
+    active.channels = channels
     active.version = version
     this.scheduleLease(active)
     return true
@@ -180,6 +211,7 @@ export class DrcSession {
     if (!active || !this.running()) return Promise.resolve()
     const armed = this.state.armed
     clearTimeout(this.leaseTimer)
+    clearTimeout(this.stickTimer)
     clearTimeout(this.heartbeatTimer)
     this.foreground()
     this.setState('exiting', false, reason)
@@ -274,9 +306,33 @@ export class DrcSession {
     }, 500)
   }
 
+  private nonNeutralTooLong(active: Active): boolean {
+    if (active.nonNeutralSince === undefined || this.now() - active.nonNeutralSince < MAX_NON_NEUTRAL_MS) return false
+    this.pause('连续杆量已达 15 秒，已归中；请松开后重新解锁')
+    return true
+  }
+
+  private sendStick(active: Active): void {
+    if (this.current !== active || !this.state.armed) return
+    const now = this.now()
+    if (active.lastStickAt && now - active.lastStickAt > STICK_MAX_GAP_MS) {
+      this.pause('杆量节拍卡顿，已停发')
+      return
+    }
+    if (this.nonNeutralTooLong(active)) return
+    active.lastStickAt = now
+    const seq = ++this.sequence
+    try { active.link.write({ kind: 'stick', seq, channels: active.channels }) } catch { /* 写入失败由心跳超时兜底 */ }
+    this.stickTimer = setTimeout(() => this.sendStick(active), STICK_INTERVAL_MS)
+  }
+
   private disarm(active: Active, reason: string, neutral = true): void {
     const armed = this.state.armed
     clearTimeout(this.leaseTimer)
+    clearTimeout(this.stickTimer)
+    active.lastStickAt = 0
+    active.channels = NEUTRAL_CHANNELS
+    active.nonNeutralSince = undefined
     this.setState(this.state.phase, false, active.takenOver ? '控制权已被现场遥控器接管' : reason)
     if (armed && neutral) this.write(active, 'neutral')
   }

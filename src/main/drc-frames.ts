@@ -52,6 +52,7 @@ export const encodeDrcFrame = (frame: DrcFrame, timestamp: number, options: DrcF
   const { seq } = frame
   if (frame.kind === 'heartbeat') return JSON.stringify({ seq, method: 'heart_beat', data: { timestamp } })
   if (frame.kind === 'neutral') return JSON.stringify(stickControlFrame(seq, NEUTRAL, options))
+  if (frame.kind === 'stick') return JSON.stringify(stickControlFrame(seq, frame.channels ?? NEUTRAL, options))
   if (frame.kind === 'landing') return JSON.stringify({ seq, method: 'drc_emergency_landing', data: {} })
   return JSON.stringify({ ...(options.emergencyStopSeq ? { seq } : {}), method: 'drone_emergency_stop', data: {} })
 }
