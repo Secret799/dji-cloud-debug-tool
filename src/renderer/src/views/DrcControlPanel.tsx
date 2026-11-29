@@ -48,7 +48,7 @@ export const DrcEnterConfirm = ({ summary, secondsLeft, onCancel, onConfirm }: {
 )
 
 export const DrcControlPanel = ({ profileId, gatewaySn, brokers, state, linkEnabled, telemetry, api, initialConfirm }: DrcControlPanelProps) => {
-  const [brokerId, setBrokerId] = useState(profileId)
+  const [brokerId, setBrokerId] = useState(() => brokers.some(broker => broker.id === profileId) ? profileId : brokers[0]?.id ?? '')
   const [osd, setOsd] = useState(10)
   const [hsi, setHsi] = useState(1)
   const [confirm, setConfirm] = useState(initialConfirm)
