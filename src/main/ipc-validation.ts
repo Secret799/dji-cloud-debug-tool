@@ -5,6 +5,8 @@ import type {
   DeviceArchiveCamera,
   DeviceArchiveVideo,
   DjiDevice,
+  DrcLinkRequest,
+  DrcPrepareEnterRequest,
   DrcSimulationRequest,
   FirmwareUploadRequest,
   MapLayerKind,
@@ -144,25 +146,63 @@ const requireSerializedSize = (value: unknown, label: string, maxBytes: number):
 export const validateProfileId = (value: unknown): string =>
   requireString(value, 'Profile ID', { maxBytes: MAX_PROFILE_ID_BYTES }).trim()
 
-export const validateDrcSimulation = (value: unknown): DrcSimulationRequest => {
-  const request = requireRecord(value, 'DRC 模拟请求')
+const UUID_PATTERN = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i
+
+const requirePlainRequest = (value: unknown, label: string): Record<string, unknown> => {
+  const request = requireRecord(value, label)
   if (Object.getPrototypeOf(request) !== Object.prototype && Object.getPrototypeOf(request) !== null) {
-    throw new IpcValidationError('DRC 模拟请求格式无效')
+    throw new IpcValidationError(`${label}格式无效`)
   }
+  return request
+}
+
+const requireGatewaySn = (value: unknown): string => {
+  const gatewaySn = requireString(value, '机场 SN', { maxBytes: 128 })
+  if (!/^[A-Za-z0-9_-]+$/.test(gatewaySn)) throw new IpcValidationError('机场 SN 格式无效')
+  return gatewaySn
+}
+
+const requireOpaqueId = (value: unknown, label: string): string => {
+  const id = requireString(value, label, { maxBytes: 36 })
+  if (!UUID_PATTERN.test(id)) throw new IpcValidationError(`${label}格式无效`)
+  return id
+}
+
+export const validateDrcSimulation = (value: unknown): DrcSimulationRequest => {
+  const request = requirePlainRequest(value, 'DRC 模拟请求')
   const action = request.action
   if (action === 'start') {
     requireOnlyKeys(request, ['action', 'profileId', 'brokerProfileId', 'gatewaySn'], 'DRC 模拟请求')
-    const gatewaySn = requireString(request.gatewaySn, '机场 SN', { maxBytes: 128 })
-    if (!/^[A-Za-z0-9_-]+$/.test(gatewaySn)) throw new IpcValidationError('机场 SN 格式无效')
+    const gatewaySn = requireGatewaySn(request.gatewaySn)
     return { action, gatewaySn, profileId: validateProfileId(request.profileId), brokerProfileId: validateProfileId(request.brokerProfileId) }
   }
   requireOnlyKeys(request, action === 'renew' ? ['action', 'sessionId', 'version'] : ['action', 'sessionId'], 'DRC 模拟请求')
-  const sessionId = requireString(request.sessionId, '会话 ID', { maxBytes: 36 })
-  if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(sessionId)) throw new IpcValidationError('会话 ID 格式无效')
+  const sessionId = requireOpaqueId(request.sessionId, '会话 ID')
   if (action === 'renew') return { action, sessionId, version: requireInteger(request.version, '租约版本', 0, Number.MAX_SAFE_INTEGER) }
   if (action === 'arm' || action === 'exit' || action === 'pause' || action === 'stop' || action === 'landing') return { action, sessionId }
   throw new IpcValidationError('DRC 模拟动作无效')
 }
+
+// 真实链路不接受一步进入：进入只能走 prepare-enter → enter 两步确认。
+export const validateDrcLinkAction = (value: unknown): DrcLinkRequest => {
+  const request = validateDrcSimulation(value)
+  if (request.action === 'start') throw new IpcValidationError('真实 DRC 须先准备进入并确认')
+  return request
+}
+
+export const validateDrcPrepareEnter = (value: unknown): DrcPrepareEnterRequest => {
+  const request = requirePlainRequest(value, 'DRC 进入请求')
+  requireOnlyKeys(request, ['profileId', 'gatewaySn', 'brokerProfileId', 'osdFrequency', 'hsiFrequency'], 'DRC 进入请求')
+  return {
+    profileId: validateProfileId(request.profileId),
+    gatewaySn: requireGatewaySn(request.gatewaySn),
+    brokerProfileId: validateProfileId(request.brokerProfileId),
+    osdFrequency: requireInteger(request.osdFrequency, 'OSD 频率', 1, 30),
+    hsiFrequency: requireInteger(request.hsiFrequency, 'HSI 频率', 1, 30),
+  }
+}
+
+export const validateDrcConfirmId = (value: unknown): string => requireOpaqueId(value, '确认 ID')
 
 const validateArchiveVideo = (value: unknown): DeviceArchiveVideo => {
   const video = requireRecord(value, '档案视频源')

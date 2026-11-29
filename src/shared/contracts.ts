@@ -235,6 +235,32 @@ export type DrcSimulationRequest =
   | { action: 'renew'; sessionId: string; version: number }
   | { action: 'arm' | 'pause' | 'exit' | 'stop' | 'landing'; sessionId: string }
 
+export type DrcLinkRequest = Exclude<DrcSimulationRequest, { action: 'start' }>
+
+export interface DrcPrepareEnterRequest {
+  profileId: string
+  gatewaySn: string
+  brokerProfileId: string
+  osdFrequency: number
+  hsiFrequency: number
+}
+
+// 脱敏摘要：不含密码、用户名或 client_id。
+export interface DrcEnterSummary {
+  gatewaySn: string
+  profileName: string
+  brokerName: string
+  brokerAddress: string
+  enableTls: boolean
+  osdFrequency: number
+  hsiFrequency: number
+  notice: string
+}
+
+export type DrcPrepareEnterResult =
+  | { ok: true; confirmId: string; expiresInMs: number; summary: DrcEnterSummary }
+  | { ok: false; error: string }
+
 export type DrcTelemetryMethod = 'osd_info_push' | 'hsi_info_push' | 'delay_info_push' | 'drc_drone_state_push'
 
 export interface DrcTelemetryValues {
@@ -633,7 +659,9 @@ export interface DjiDesktopApi {
   drc: {
     runtime: () => Promise<DrcSnapshot>
     simulate: (request: DrcSimulationRequest) => Promise<OperationResult>
-    link: (request: DrcSimulationRequest) => Promise<OperationResult>
+    prepareEnter: (request: DrcPrepareEnterRequest) => Promise<DrcPrepareEnterResult>
+    enter: (confirmId: string) => Promise<OperationResult>
+    link: (request: DrcLinkRequest) => Promise<OperationResult>
     onState: (listener: (state: DrcSnapshot) => void) => () => void
     onTelemetry: (listener: (batch: DrcTelemetryBatch[]) => void) => () => void
   }

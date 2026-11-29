@@ -4,6 +4,9 @@ import { MAX_EXPORT_RECORDS, MAX_MQTT_PAYLOAD_BYTES } from '../shared/limits'
 import {
   validateConnectionProfile,
   validateDeviceArchives,
+  validateDrcConfirmId,
+  validateDrcLinkAction,
+  validateDrcPrepareEnter,
   validateDrcSimulation,
   validateExportMessageOptions,
   validateFirmwareUploadRequest,
@@ -72,6 +75,28 @@ describe('IPC validation', () => {
       { ...renew, sessionId: 'other' }, { ...renew, payload: {} }, [], Object.create(start)]) {
       expect(() => validateDrcSimulation(invalid)).toThrow()
     }
+  })
+  it('keeps the one-step real DRC start unreachable from the link channel', () => {
+    const start = { action: 'start', profileId: 'main', brokerProfileId: 'broker', gatewaySn: 'DOCK-1' }
+    expect(() => validateDrcLinkAction(start)).toThrow('真实 DRC 须先准备进入并确认')
+    const stop = { action: 'stop', sessionId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' }
+    expect(validateDrcLinkAction(stop)).toEqual(stop)
+  })
+  it('accepts only integer osd/hsi frequencies within 1..30 for prepare-enter', () => {
+    const prepare = { profileId: 'main', gatewaySn: 'DOCK-1', brokerProfileId: 'broker', osdFrequency: 1, hsiFrequency: 30 }
+    expect(validateDrcPrepareEnter(prepare)).toEqual(prepare)
+    for (const value of [0, 31, 1.5, '10', Number.NaN, Infinity, -1]) {
+      expect(() => validateDrcPrepareEnter({ ...prepare, osdFrequency: value })).toThrow('OSD 频率必须是 1 到 30 之间的整数')
+      expect(() => validateDrcPrepareEnter({ ...prepare, hsiFrequency: value })).toThrow('HSI 频率必须是 1 到 30 之间的整数')
+    }
+    for (const invalid of [{ ...prepare, password: 'fixture' }, { ...prepare, gatewaySn: 'DOCK/+' }, Object.create(prepare), []]) {
+      expect(() => validateDrcPrepareEnter(invalid)).toThrow()
+    }
+  })
+  it('accepts only an opaque UUID as the DRC confirm ID', () => {
+    const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+    expect(validateDrcConfirmId(id)).toBe(id)
+    for (const invalid of ['', 'other', { id }, 1, `${id}x`]) expect(() => validateDrcConfirmId(invalid)).toThrow()
   })
   it.each(['thing/product/DOCK-1/drc/down', 'custom/drc/down', '  thing/product/DOCK-1/drc/down  '])(
     'rejects generic MQTT publication to %s', (topic) => {

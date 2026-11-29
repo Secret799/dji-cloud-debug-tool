@@ -9,12 +9,10 @@ export const DRC_LINK_DISABLED = '真实 DRC 默认关闭'
 // 真实链路必须同时满足：开发版（未打包）且显式设置 DJI_STUDIO_ENABLE_DRC=1。
 export const drcLinkAllowed = (isPackaged: boolean, env: Record<string, string | undefined>): boolean =>
   !isPackaged && env.DJI_STUDIO_ENABLE_DRC === '1'
-// 官方 osd/hsi 频率范围 1–30 Hz，取官方示例值。
-const OSD_FREQUENCY = 10
-const HSI_FREQUENCY = 1
 // 设计值：expire_time 为秒级绝对时间；官方说明过期不影响已建立的连接，只需覆盖进入窗口。
 const CREDENTIAL_TTL_S = 120
 const EXIT_REPLY_WINDOW_MS = 10_000
+const GRAB_REPLY_TIMEOUT_MS = 10_000
 const ACKED_EVENTS = new Set(['drc_status_notify', 'joystick_invalid_notify'])
 const BROKER_ERRORS = new Set(['只支持 TCP 或 TLS 的 MQTT', 'DRC Broker 地址格式无效'])
 
@@ -29,7 +27,11 @@ export interface DrcLinkEnter {
   broker: ConnectionProfile
   password: string
   existingClientIds: readonly string[]
+  osdFrequency: number
+  hsiFrequency: number
   stillAllowed: () => boolean
+  // 确认时记录的控制连接 epoch；与当前不一致时拒绝进入。
+  expectedEpoch?: number
 }
 
 export interface DrcLinkDeps {
@@ -57,6 +59,7 @@ const matches = (request: Request | undefined, message: Envelope): boolean =>
 // 真实 DRC 链路：进入/退出经常规链路 services 下发并严格匹配回执；杆量、心跳与应急帧只走专用传输。
 export class DrcLinkController {
   private owned?: Owned
+  private grab?: Request & { profileId: string; gatewaySn: string; epoch: number; settle: (result: 'ok' | 'rejected') => void }
   private entering = false
   private readonly clock: () => number
   private readonly monotonic: () => number
@@ -72,9 +75,10 @@ export class DrcLinkController {
 
   async enter(request: DrcLinkEnter): Promise<OperationResult> {
     const { session } = this.deps
-    if (this.entering || session.snapshot().phase !== 'idle') return { ok: false, error: '已有 DRC 会话或正在进入' }
+    if (this.entering || !session.available()) return { ok: false, error: '已有 DRC 会话、正在进入或正在恢复 WebDAV' }
     const runtime = this.deps.runtime(request.profile.id)
     if (runtime?.status !== 'connected') return { ok: false, error: '控制连接未就绪' }
+    if (request.expectedEpoch !== undefined && runtime.epoch !== request.expectedEpoch) return { ok: false, error: '控制连接已变化，请重新准备' }
     let broker: ReturnType<typeof simulationBroker>
     let url: string
     try {
@@ -90,9 +94,18 @@ export class DrcLinkController {
     let transport: Transport | undefined
     this.entering = true
     try {
+      // 证书文件等本地准备先于任何下发，失败时不会留下已抢到的控制权。
+      const clientOptions = await drcClientOptions(request.broker, request.password, broker.toolClientId)
+      // 先经常规链路抢飞行控制权，严格匹配回执且 result 为 0 才建立专用链路；失败或超时不重试。
+      const authority = await this.grabAuthority(profile.id, gatewaySn, epoch)
+      if (authority) return { ok: false, error: authority }
+      const afterGrab = this.deps.runtime(profile.id)
+      if (afterGrab?.status !== 'connected' || afterGrab.epoch !== epoch || !request.stillAllowed() || !session.available()) {
+        return { ok: false, error: '获取飞行控制权后状态已变化，未进入 DRC' }
+      }
       transport = (this.deps.transport ?? (options => new DrcTransport(options)))({
         url,
-        clientOptions: await drcClientOptions(request.broker, request.password, broker.toolClientId),
+        clientOptions,
         gatewaySn,
         onMessage: (payload, parsed) => { if (sessionId) this.uplink(sessionId, source, payload, parsed) },
         onLost: () => { if (sessionId && session.snapshot().sessionId === sessionId) void session.stop('DRC 专用链路已断开') },
@@ -128,8 +141,8 @@ export class DrcLinkController {
           expire_time: Math.floor(this.clock() / 1_000) + CREDENTIAL_TTL_S,
           enable_tls: broker.enableTls,
         },
-        osd_frequency: OSD_FREQUENCY,
-        hsi_frequency: HSI_FREQUENCY,
+        osd_frequency: request.osdFrequency,
+        hsi_frequency: request.hsiFrequency,
       },
     })
     const sent = await this.services(profile.id, gatewaySn, payload)
@@ -140,6 +153,7 @@ export class DrcLinkController {
 
   // 先由会话做安全判定，再调用本方法；返回 true 表示主进程已独占应答，记录需标记 handledByMain。
   handleControlMessage(profileId: string, record: Pick<MqttMessageRecord, 'direction' | 'retain' | 'topic' | 'payload'>): boolean {
+    this.observeGrab(profileId, record)
     const owned = this.owned
     if (!owned || owned.source.profileId !== profileId || record.direction !== 'in' || record.retain) return false
     const runtime = this.deps.runtime(profileId)
@@ -179,6 +193,32 @@ export class DrcLinkController {
       retain: false,
     }).catch(() => undefined)
     return true
+  }
+
+  private grabAuthority(profileId: string, gatewaySn: string, epoch: number): Promise<string | undefined> {
+    const request = { tid: crypto.randomUUID(), bid: crypto.randomUUID() }
+    return new Promise(resolve => {
+      const timer = setTimeout(() => finish('获取飞行控制权超时（10 秒），未进入 DRC'), GRAB_REPLY_TIMEOUT_MS)
+      const finish = (error?: string) => {
+        clearTimeout(timer)
+        if (this.grab?.tid === request.tid) this.grab = undefined
+        resolve(error)
+      }
+      this.grab = { ...request, profileId, gatewaySn, epoch, settle: result => finish(result === 'ok' ? undefined : '设备拒绝飞行控制权请求，未进入 DRC') }
+      const payload = JSON.stringify({ ...request, timestamp: this.clock(), method: 'flight_authority_grab', data: {} })
+      void this.services(profileId, gatewaySn, payload).then(sent => { if (!sent) finish('飞行控制权请求未能下发，未进入 DRC') })
+    })
+  }
+
+  private observeGrab(profileId: string, record: Pick<MqttMessageRecord, 'direction' | 'retain' | 'topic' | 'payload'>): void {
+    const grab = this.grab
+    if (!grab || grab.profileId !== profileId || record.direction !== 'in' || record.retain
+      || record.topic !== `thing/product/${grab.gatewaySn}/services_reply`) return
+    const runtime = this.deps.runtime(profileId)
+    if (runtime?.status !== 'connected' || runtime.epoch !== grab.epoch) return
+    let message: Envelope
+    try { message = JSON.parse(record.payload) as Envelope } catch { return }
+    if (message?.method === 'flight_authority_grab' && matches(grab, message)) grab.settle(message.data?.result === 0 ? 'ok' : 'rejected')
   }
 
   private exit(sessionId: string): Promise<boolean> {

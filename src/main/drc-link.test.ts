@@ -33,17 +33,25 @@ const setup = (brokerPatch: Partial<ConnectionProfile> = {}) => {
     transport: transportOptions => { options = transportOptions; return transport },
   })
   const control = profile('control', { protocol: 'mqtt' })
-  const enter = async () => {
-    const pending = link.enter({
-      profile: control, gatewaySn: 'DOCK-1', dockModel: 'dock2', broker: profile('broker', brokerPatch), password: SECRET,
-      existingClientIds: ['control-client', 'broker-client'], stillAllowed: () => true,
-    })
+  const input = (patch: Partial<Parameters<DrcLinkController['enter']>[0]> = {}) => ({
+    profile: control, gatewaySn: 'DOCK-1', dockModel: 'dock2' as const, broker: profile('broker', brokerPatch), password: SECRET,
+    existingClientIds: ['control-client', 'broker-client'], osdFrequency: 10, hsiFrequency: 1, stillAllowed: () => true, ...patch,
+  })
+  const message = (topic: string, body: object, retain = false) =>
+    ({ direction: 'in' as const, retain, topic: `thing/product/DOCK-1/${topic}`, payload: JSON.stringify(body) })
+  const grabs = () => published.filter(item => item.payload.includes('flight_authority_grab'))
+  const grant = (data: object = { result: 0 }, patch: object = {}, retain = false) => {
+    const { tid, bid } = JSON.parse(grabs().at(-1)!.payload)
+    link.handleControlMessage('control', message('services_reply', { tid, bid, method: 'flight_authority_grab', data, ...patch }, retain))
+  }
+  const enter = async (patch: Parameters<typeof input>[0] = {}) => {
+    const pending = link.enter(input(patch))
+    await vi.advanceTimersByTimeAsync(0)
+    if (grabs().length) grant()
     await vi.advanceTimersByTimeAsync(0)
     ready?.()
     return pending
   }
-  const message = (topic: string, body: object, retain = false) =>
-    ({ direction: 'in' as const, retain, topic: `thing/product/DOCK-1/${topic}`, payload: JSON.stringify(body) })
   const enterRequest = () => JSON.parse(published.find(item => item.payload.includes('drc_mode_enter'))!.payload)
   const accept = () => {
     const { tid, bid } = enterRequest()
@@ -57,7 +65,7 @@ const setup = (brokerPatch: Partial<ConnectionProfile> = {}) => {
     uplink({ method: 'heart_beat', seq: lastSeq('heart_beat'), data: { timestamp: 1 } })
     expect(session.snapshot().phase).toBe('entered')
   }
-  return { states, session, published, frames, runtime, transport, telemetry, link, enter, message, enterRequest, accept, uplink, lastSeq, enterAndBeat, options: () => options! }
+  return { states, session, published, frames, runtime, transport, telemetry, link, enter, input, grabs, grant, message, enterRequest, accept, uplink, lastSeq, enterAndBeat, options: () => options! }
 }
 
 describe('DRC real link controller', () => {
@@ -73,14 +81,13 @@ describe('DRC real link controller', () => {
   })
 
   it('writes nothing and publishes no enter until the dedicated link has its SUBACK', async () => {
-    const { link, transport, published, session } = setup()
-    const pending = link.enter({
-      profile: profile('control'), gatewaySn: 'DOCK-1', dockModel: 'dock3', broker: profile('broker'), password: SECRET,
-      existingClientIds: [], stillAllowed: () => true,
-    })
+    const { link, transport, published, session, input, grant, grabs } = setup()
+    const pending = link.enter(input({ dockModel: 'dock3' }))
+    await vi.advanceTimersByTimeAsync(0)
+    grant()
     await vi.advanceTimersByTimeAsync(1_000)
     expect(transport.write).not.toHaveBeenCalled()
-    expect(published).toEqual([])
+    expect(published).toEqual(grabs())
     expect(session.snapshot().phase).toBe('idle')
     void pending
   })
@@ -88,7 +95,7 @@ describe('DRC real link controller', () => {
   it('assembles drc_mode_enter in main with host:port, TLS, distinct client ids and an absolute expire_time', async () => {
     const { enter, enterRequest, published, options, frames } = setup()
     expect(await enter()).toEqual({ ok: true })
-    expect(published[0]).toMatchObject({ profileId: 'control', topic: 'thing/product/DOCK-1/services', qos: 0, retain: false })
+    expect(published[1]).toMatchObject({ profileId: 'control', topic: 'thing/product/DOCK-1/services', qos: 0, retain: false })
     const request = enterRequest()
     expect(request).toMatchObject({ method: 'drc_mode_enter', timestamp: 1_700_000_000_000, data: { osd_frequency: 10, hsi_frequency: 1 } })
     const broker = request.data.mqtt_broker
@@ -223,19 +230,85 @@ describe('DRC real link controller', () => {
     await vi.advanceTimersByTimeAsync(300)
     await stopping
     const record = redactMqttMessageRecord({
-      id: '1', direction: 'out', ...published[0], timestamp: 1, size: 1,
+      id: '1', direction: 'out', ...published[1], timestamp: 1, size: 1,
     })
     const fresh = setup()
-    const failed = await fresh.link.enter({
-      profile: profile('control'), gatewaySn: 'DOCK-1', dockModel: 'dock2', broker: profile('broker', { caPath: `/missing/${SECRET}` }),
-      password: SECRET, existingClientIds: [], stillAllowed: () => true,
-    })
+    const failed = await fresh.link.enter(fresh.input({ broker: profile('broker', { caPath: `/missing/${SECRET}` }) }))
     expect(failed).toMatchObject({ ok: false })
     expect(fresh.published).toEqual([])
     const output = JSON.stringify([states, record, failed, log.mock.calls, error.mock.calls])
-    expect(published[0].payload).toContain(SECRET)
+    expect(published[1].payload).toContain(SECRET)
     expect(output).not.toContain(SECRET)
     log.mockRestore()
     error.mockRestore()
+  })
+
+  it('sends drc_mode_enter only after a strictly matched successful flight_authority_grab', async () => {
+    const { link, input, grabs, grant, published, transport, runtime } = setup()
+    const pending = link.enter(input({ osdFrequency: 5, hsiFrequency: 20 }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(published).toHaveLength(1)
+    expect(JSON.parse(grabs()[0].payload)).toMatchObject({ method: 'flight_authority_grab', data: {}, timestamp: 1_700_000_000_000 })
+    expect(grabs()[0]).toMatchObject({ topic: 'thing/product/DOCK-1/services', qos: 0, retain: false })
+    grant({ result: 0 }, { bid: 'other' })
+    grant({ result: 0 }, { method: 'drc_mode_enter' })
+    grant({ result: 0 }, {}, true)
+    runtime.epoch = 5
+    grant()
+    runtime.epoch = 4
+    await vi.advanceTimersByTimeAsync(0)
+    expect(transport.whenReady).not.toHaveBeenCalled()
+    grant()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(transport.whenReady).toHaveBeenCalledTimes(1)
+    expect(published.some(item => item.payload.includes('drc_mode_enter'))).toBe(false)
+    void pending
+  })
+
+  it('refuses to grab when the control epoch differs from the confirmed one', async () => {
+    const { link, input, published } = setup()
+    expect(await link.enter(input({ expectedEpoch: 3 }))).toEqual({ ok: false, error: '控制连接已变化，请重新准备' })
+    expect(published).toEqual([])
+  })
+
+  it('uses the prepared osd/hsi frequencies in drc_mode_enter', async () => {
+    const { enter, enterRequest } = setup()
+    expect(await enter({ osdFrequency: 5, hsiFrequency: 20 })).toEqual({ ok: true })
+    expect(enterRequest().data).toMatchObject({ osd_frequency: 5, hsi_frequency: 20 })
+  })
+
+  it('does not enter or open the dedicated link when the grab is rejected, and never retries', async () => {
+    const { link, input, grabs, grant, published, transport, session } = setup()
+    const pending = link.enter(input())
+    await vi.advanceTimersByTimeAsync(0)
+    grant({ result: 514301 })
+    expect(await pending).toEqual({ ok: false, error: '设备拒绝飞行控制权请求，未进入 DRC' })
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(grabs()).toHaveLength(1)
+    expect(published).toHaveLength(1)
+    expect(transport.whenReady).not.toHaveBeenCalled()
+    expect(session.snapshot().phase).toBe('idle')
+  })
+
+  it('gives up after a 10 s grab timeout and ignores a late grab reply', async () => {
+    const { link, input, grabs, grant, published, transport } = setup()
+    const pending = link.enter(input())
+    await vi.advanceTimersByTimeAsync(9_999)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await pending).toEqual({ ok: false, error: '获取飞行控制权超时（10 秒），未进入 DRC' })
+    grant()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(grabs()).toHaveLength(1)
+    expect(published).toHaveLength(1)
+    expect(transport.whenReady).not.toHaveBeenCalled()
+  })
+
+  it('does not grab again after a remote-controller takeover in the current session', async () => {
+    const { enterAndBeat, session, link, input, grabs, message } = setup()
+    await enterAndBeat()
+    session.observeEvent('control', 4, message('events', { method: 'joystick_invalid_notify', need_reply: 1, data: { reason: 4 } }))
+    expect(session.snapshot().reason).toBe('控制权已被现场遥控器接管')
+    expect(await link.enter(input())).toEqual({ ok: false, error: '已有 DRC 会话、正在进入或正在恢复 WebDAV' })
+    expect(grabs()).toHaveLength(1)
   })
 })
