@@ -15,7 +15,7 @@
 - 支持用户名密码、CA 证书、客户端证书和私钥。
 - 连接密码使用应用内固定密钥和 AES-256-GCM 加密后保存；新保存的凭据不依赖系统密码软件。
 - 支持按设备管理订阅、自定义 Topic、消息发布、Retain 与 NDJSON 导出。
-- 单实例运行。DRC 会话生命周期目前只供开发时内存模拟；默认关闭，不创建新的 MQTT 连接或发送飞控报文。
+- 单实例运行。DRC 会话默认关闭：开发版可启用内存模拟，或在显式开关下启用真实 DRC 链路（见「发送设备控制指令」第 9 步）；安装包内均不可达，暂无界面入口。
 - 设备工作台的报文页可按范围、Topic 类别、失败状态和关键字筛选报文，并检查 JSON Payload。
 
 ### DJI / SuperDock 设备与遥测
@@ -59,6 +59,7 @@
 - DJI 机场航线页支持立即、定时和条件任务。上传 KMZ 并填写任务 ID 后核对返航参数再下发；定时任务选择未来时间，条件任务填写就绪电量与起止时间，所有类型均可选填存储容量条件。支持执行、暂停、恢复、取消任务。模拟飞行前务必取下桨叶；SuperDock 不提供此页。
 - DRC 防护：不再默认订阅 `drc/up`；即使通过存量或手动订阅收到高频遥测及心跳，也不写入历史。低频回执在已订阅时仍可查看。实时飞控和急停面板尚未开放。
 - 配置为 DJI Dock 2/3 的启用设备可通过已有订阅提供只读 DRC 遥测。主进程按字段白名单投影，每 200 ms 最多推送一批最新值和样本计数；不会新增 MQTT 订阅或发出控制指令。
+- 真实 DRC 链路（开发版且 `DJI_STUDIO_ENABLE_DRC=1` 才可达）：主进程组装 `drc_mode_enter`，经常规连接的 `services` 下发，Broker 取自用户选择的已保存配置（`host:port`，只支持 TCP/TLS）；另建一个专用 MQTT 客户端，只订阅该机场的 `drc/up`，QoS 0、不重连、积压时不排队。进入/退出回执须 `tid`、`bid`、`method` 与连接 epoch 全部匹配；本会话 `need_reply=1` 的 `drc_status_notify`、`joystick_invalid_notify` 由主进程回复并标记，渲染端应答器跳过。本轮只开放进入、心跳、急停、紧急降落与退出，**拒绝解锁杆量**；密码只进入下发报文，历史记录中脱敏。
 - 远程日志中心可查询机场/飞行器日志、选择文件、上传到 OSS/S3/MinIO、查看进度或取消任务。
 - OSS 配置详情展示远程日志与固件升级的常用对象 Key 示例，方便新增配置时核对命名。
 
@@ -218,6 +219,7 @@ npm run dev
 6. 指令页已移除旧的急停模板，会提示「急停将在实时飞控面板提供」；当前版本不提供急停控制。
 7. DRC 暂无界面入口。开发验证用 `npm test -- src/main/drc-session.test.ts`，无需机场或 MQTT Broker；开发版的 `DJI_STUDIO_ENABLE_DRC_SIMULATION=1` 也只启用内存模拟。模拟会话未结束时不能恢复 WebDAV 备份。
 8. 只读投影可用 `npm test -- src/main/drc-telemetry.test.ts src/main/mqtt-manager.test.ts` 验证；渲染端通过 `window.djiApi.drc.onTelemetry` 监听批次并在卸载时调用返回的注销函数。
+9. 真实 DRC 链路仅供连接自有 Dock 2/3 的台架联调：开发版以 `DJI_STUDIO_ENABLE_DRC=1 npm run dev` 启动，先连上机场所在的控制配置，再在开发者工具中调用 `window.djiApi.drc.link({ action: 'start', profileId, brokerProfileId, gatewaySn })`；之后从 `window.djiApi.drc.runtime()` 取 `sessionId`，以同一函数发送 `stop`（急停）、`landing`（紧急降落）、`pause` 或 `exit`。`arm` / `renew` 一律拒绝，待 2-2 机况门禁。急停是否带顶层 `seq`、杆量帧是否附带 `gimbal_pitch` 尚未核实，可用 `DJI_STUDIO_DRC_STOP_SEQ=0`、`DJI_STUDIO_DRC_GIMBAL_PITCH=1` 切换。退出 DRC 不会自动返航或降落，请确认由返航或现场遥控器接管。单元测试：`npm test -- src/main/drc-link.test.ts src/main/drc-transport.test.ts src/main/drc-frames.test.ts`。
 
 ### 6. 上传远程日志
 

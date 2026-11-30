@@ -25,6 +25,7 @@ const electronApp = await electron.launch({
     ELECTRON_DISABLE_SECURITY_WARNINGS: 'true',
     DJI_STUDIO_SKIP_LEGACY_MIGRATION: 'true',
     DJI_STUDIO_ENABLE_DRC_SIMULATION: '0',
+    DJI_STUDIO_ENABLE_DRC: '0',
   },
 })
 
@@ -40,10 +41,12 @@ try {
   const drc = await window.evaluate(async () => ({
     runtime: await window.djiApi.drc.runtime(),
     start: await window.djiApi.drc.simulate({ action: 'start', profileId: 'smoke', brokerProfileId: 'smoke', gatewaySn: 'SMOKE' }),
+    link: await window.djiApi.drc.link({ action: 'start', profileId: 'smoke', brokerProfileId: 'smoke', gatewaySn: 'SMOKE' }),
   }))
   if (drc.runtime.phase !== 'idle' || drc.start.ok || drc.start.error !== 'DRC 模拟默认关闭') {
     errors.push('drc: simulation IPC must fail closed by default')
   }
+  if (drc.link.ok || drc.link.error !== '真实 DRC 默认关闭') errors.push('drc: real link IPC must fail closed by default')
 
   const drcSubscription = await window.evaluate(() => {
     const unsubscribe = window.djiApi.drc.onTelemetry(() => undefined)

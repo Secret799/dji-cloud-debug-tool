@@ -54,6 +54,8 @@ import { LEGACY_APP_NAME, migrateLegacyUserData } from './legacy-user-data'
 import { MqttConnectionManager } from './mqtt-manager'
 import { DrcSession } from './drc-session'
 import { beginSimulation, simulationBroker } from './drc-simulation'
+import { DRC_LINK_DISABLED, drcLinkAllowed, DrcLinkController } from './drc-link'
+import { resolveDeviceProvider } from '../shared/device-provider'
 import { DrcTelemetryBatcher } from './drc-telemetry'
 import { ProfileStore } from './profile-store'
 import { MediaServerStore } from './media-server-store'
@@ -88,6 +90,7 @@ app.setName(PRODUCT_NAME)
 const hasInstanceLock = app.requestSingleInstanceLock()
 if (!hasInstanceLock) app.quit()
 const drcSimulationEnabled = !app.isPackaged && process.env.DJI_STUDIO_ENABLE_DRC_SIMULATION === '1'
+const drcLinkEnabled = drcLinkAllowed(app.isPackaged, process.env)
 
 let mainWindow: BrowserWindow | null = null
 let profileStore: ProfileStore
@@ -122,6 +125,19 @@ const drcTelemetry = new DrcTelemetryBatcher((batch) => {
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
     mainWindow.webContents.send(IPC_CHANNELS.drcTelemetry, batch)
   }
+})
+const drcLink = new DrcLinkController({
+  session: drcSession,
+  runtime: (profileId) => mqttManager?.getRuntime().find(runtime => runtime.profileId === profileId),
+  publish: (request) => mqttManager.publish(request),
+  telemetry: (source, payload, parsed) => {
+    if (mainWindow && !mainWindow.isDestroyed() && !quitCleanupStarted) drcTelemetry.offer(source, payload, parsed)
+  },
+  // 未核实项的台架开关：急停是否带顶层 seq、杆量帧是否附带固定中位的 gimbal_pitch。
+  frameOptions: {
+    emergencyStopSeq: process.env.DJI_STUDIO_DRC_STOP_SEQ !== '0',
+    gimbalPitch: process.env.DJI_STUDIO_DRC_GIMBAL_PITCH === '1',
+  },
 })
 
 const assertTrustedRenderer = (event: Electron.IpcMainInvokeEvent): void => {
@@ -338,33 +354,49 @@ const createWindow = (): void => {
 
 const registerIpc = (): void => {
   handleTrusted(IPC_CHANNELS.drcRuntime, () => drcSession.snapshot())
-  handleTrusted(IPC_CHANNELS.drcSimulate, async (event, raw: unknown): Promise<OperationResult> => {
-    if (!drcSimulationEnabled) return { ok: false, error: 'DRC 模拟默认关闭' }
+  // 模拟与真实链路共用同一套 IPC 校验、前台、机场锁、WebDAV 互斥与租约门禁；真实链路本轮不开放杆量。
+  const handleDrc = (real: boolean) => async (event: Electron.IpcMainInvokeEvent, raw: unknown): Promise<OperationResult> => {
+    if (!(real ? drcLinkEnabled : drcSimulationEnabled)) return { ok: false, error: real ? DRC_LINK_DISABLED : 'DRC 模拟默认关闭' }
     try {
       const request = validateDrcSimulation(raw)
       if (request.action === 'start') {
         const profiles = await profileStore.list()
         const selected = profiles.find(profile => profile.id === request.profileId)
         const broker = profiles.find(profile => profile.id === request.brokerProfileId)
-        if (!broker || !selected?.devices.some(device => device.sn === request.gatewaySn && device.type === 'dock' && device.enabled !== false)) {
-          return { ok: false, error: '未找到保存的机场或 Broker' }
+        const dock = selected?.devices.find(device => device.sn === request.gatewaySn && device.type === 'dock' && device.enabled !== false)
+        if (!broker || !selected || !dock) return { ok: false, error: '未找到保存的机场或 Broker' }
+        const existingClientIds = profiles.map(profile => profile.clientId)
+        simulationBroker(broker, existingClientIds)
+        const foreground = () => drcWindowFocused() && event.sender === mainWindow?.webContents
+        if (!foreground()) return { ok: false, error: '窗口不在前台' }
+        if (real) {
+          const dockModel = dock.dockModel === 'dock2' || dock.dockModel === 'dock3' ? dock.dockModel : undefined
+          const credentials = dockModel && resolveDeviceProvider(dock) === 'dji' ? await profileStore.getForConnection(broker.id) : undefined
+          if (!dockModel || !credentials) return { ok: false, error: '真实 DRC 仅支持已保存的 DJI Dock 2 / Dock 3' }
+          return drcLink.enter({
+            profile: selected, gatewaySn: request.gatewaySn, dockModel, broker: credentials.profile,
+            password: credentials.password, existingClientIds, stillAllowed: foreground,
+          })
         }
-        simulationBroker(broker, profiles.map(profile => profile.clientId))
-        if (!drcWindowFocused() || event.sender !== mainWindow?.webContents) return { ok: false, error: '窗口不在前台' }
         const epoch = mqttManager.getRuntime().find(runtime => runtime.profileId === selected.id)?.epoch ?? 0
         return beginSimulation(drcSession, { profileId: selected.id, gatewaySn: request.gatewaySn, epoch })
           ? { ok: true } : { ok: false, error: '已有会话或正在恢复 WebDAV' }
       }
-      if (drcSession.snapshot().sessionId !== request.sessionId) return { ok: false, error: 'DRC 会话已变化' }
+      if (drcSession.snapshot().sessionId !== request.sessionId || drcLink.owns(request.sessionId) !== real) {
+        return { ok: false, error: 'DRC 会话已变化' }
+      }
       if (request.action === 'exit') { await drcSession.stop('主动退出'); return { ok: true } }
       if (request.action === 'pause') { drcSession.pause('主动停止'); return { ok: true } }
+      if (real && (request.action === 'arm' || request.action === 'renew')) return { ok: false, error: '真实链路暂不开放杆量' }
       if (request.action === 'arm') return { ok: drcSession.arm(request.sessionId) }
       if (request.action === 'renew') return { ok: drcSession.renew(request.sessionId, request.version) }
       return { ok: drcSession.emergency(request.sessionId, request.action) !== undefined }
     } catch {
-      return { ok: false, error: 'DRC 模拟请求无效；Broker 只支持 TCP 或 TLS 的 MQTT' }
+      return { ok: false, error: 'DRC 请求无效；Broker 只支持 TCP 或 TLS 的 MQTT' }
     }
-  })
+  }
+  handleTrusted(IPC_CHANNELS.drcSimulate, handleDrc(false))
+  handleTrusted(IPC_CHANNELS.drcLink, handleDrc(true))
   handleTrusted(IPC_CHANNELS.profilesList, () => profileStore.list())
   handleTrusted(IPC_CHANNELS.profilesResolve, (_event, rawProfileId: unknown) => {
     return profileStore.resolve(validateProfileId(rawProfileId))
@@ -757,6 +789,9 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
     if (event.type === 'message' && event.message.direction === 'in' && event.message.topic.endsWith('/events')) {
       const runtime = mqttManager.getRuntime().find(item => item.profileId === event.profileId)
       if (runtime?.status === 'connected') drcSession.observeEvent(event.profileId, runtime.epoch, event.message)
+    }
+    if (event.type === 'message' && drcLink.handleControlMessage(event.profileId, event.message)) {
+      event = { ...event, message: { ...event.message, handledByMain: true } }
     }
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send(IPC_CHANNELS.runtimeEvent, event)
