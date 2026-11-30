@@ -16,7 +16,8 @@ interface Active {
   target: Target
   link: DrcLink
   accepted: boolean
-  allowArm: boolean
+  armGate: () => string | undefined
+  alert?: string
   takenOver: boolean
   linkLost: boolean
   version: number
@@ -52,10 +53,11 @@ export class DrcSession {
   // 机场锁（任意会话占用）与 WebDAV 恢复互斥：两者都空闲才允许开始新会话。
   available(): boolean { return !this.current && !this.restoring }
 
-  begin(target: Target, link: DrcLink, allowArm = true): string | undefined {
+  // armGate 返回拒绝原因；真实链路由主进程机况门禁提供，模拟会话默认放行。
+  begin(target: Target, link: DrcLink, armGate: () => string | undefined = () => undefined): string | undefined {
     if (this.current || this.restoring) return undefined
     const active: Active = {
-      id: crypto.randomUUID(), target: { ...target }, link, accepted: false, allowArm, takenOver: false, linkLost: false,
+      id: crypto.randomUUID(), target: { ...target }, link, accepted: false, armGate, takenOver: false, linkLost: false,
       version: -1, enteredDeadline: this.now() + 12_000, leaseDeadline: 0,
       heartbeatAt: 0, nextHeartbeatAt: this.now(), pending: new Map(),
     }
@@ -95,10 +97,20 @@ export class DrcSession {
     return false
   }
 
+  // 解锁前的全部条件；返回中文拒绝原因供界面回显。
+  armBlocker(id: string): string | undefined {
+    const active = this.current
+    if (!active || active.id !== id) return 'DRC 会话已变化'
+    if (active.takenOver) return '控制权已被现场遥控器接管'
+    if (this.state.phase !== 'entered' || this.expired(active)) return 'DRC 链路未就绪'
+    if (this.state.armed) return '杆量已解锁'
+    if (this.backgroundTimer || !this.canArm(active.target)) return '窗口不在前台'
+    return active.armGate()
+  }
+
   arm(id: string): boolean {
     const active = this.current
-    if (!active || active.id !== id || !active.allowArm || active.takenOver || this.backgroundTimer || this.state.phase !== 'entered'
-      || this.state.armed || this.expired(active) || !this.canArm(active.target)) return false
+    if (!active || this.armBlocker(id) !== undefined) return false
     this.setState('entered', true)
     this.scheduleLease(active)
     return true
@@ -107,8 +119,9 @@ export class DrcSession {
   renew(id: string, version: number): boolean {
     const active = this.current
     if (!active || active.id !== id || !this.state.armed) return false
-    if (this.now() >= active.leaseDeadline || !this.canArm(active.target)) {
-      this.pause('杆量租约或机况许可失效')
+    const denial = this.now() >= active.leaseDeadline ? '杆量租约超时' : !this.canArm(active.target) ? '窗口不在前台' : active.armGate()
+    if (denial) {
+      this.pause(denial)
       return false
     }
     if (!Number.isSafeInteger(version) || version <= active.version) return false
@@ -140,7 +153,15 @@ export class DrcSession {
       if (event?.method !== 'joystick_invalid_notify' || event.data?.reason !== 4) return
     } catch { return }
     active.takenOver = true
-    this.pause('控制权已被现场遥控器接管')
+    this.raiseAlert('控制权已被现场遥控器接管')
+  }
+
+  // 置顶提示：一级停止并在本会话内持续显示，不自动抢权、不自动退出。
+  raiseAlert(alert: string): void {
+    const active = this.current
+    if (!active || !this.running()) return
+    active.alert = alert
+    this.pause(alert)
   }
 
   emergency(id: string, action: Action): number | undefined {
@@ -178,11 +199,12 @@ export class DrcSession {
     return this.finishing
   }
 
-  // 退出回执晚于 300 ms 冲刷窗口但仍严格匹配时，解除故障隔离。
-  confirmExit(id: string): void {
-    if (this.state.phase !== 'fault' || this.current?.id !== id) return
+  // 解除故障隔离：严格匹配的迟到退出回执，或主进程已确认设备新鲜上报 drc_state=0。
+  release(id: string, reason = '设备已确认退出 DRC'): boolean {
+    if (this.state.phase !== 'fault' || this.current?.id !== id) return false
     this.current = undefined
-    this.setState('idle', false, '设备已确认退出 DRC')
+    this.setState('idle', false, reason)
+    return true
   }
 
   connectionChanged(profileId: string, epoch: number, connected: boolean): void {
@@ -265,7 +287,8 @@ export class DrcSession {
   }
 
   private setState(phase: DrcSnapshot['phase'], armed = false, reason?: string): void {
-    this.state = { phase, armed, sessionId: this.current?.id, reason }
+    const alert = this.current?.alert
+    this.state = { phase, armed, sessionId: this.current?.id, reason, ...(alert ? { alert } : {}) }
     this.onChange(this.snapshot())
   }
 }

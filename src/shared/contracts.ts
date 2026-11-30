@@ -228,12 +228,14 @@ export interface DrcSnapshot {
   armed: boolean
   sessionId?: string
   reason?: string
+  // 本会话内持续置顶的提示，例如遥控器接管或控制源变化。
+  alert?: string
 }
 
 export type DrcSimulationRequest =
   | { action: 'start'; profileId: string; brokerProfileId: string; gatewaySn: string }
   | { action: 'renew'; sessionId: string; version: number }
-  | { action: 'arm' | 'pause' | 'exit' | 'stop' | 'landing'; sessionId: string }
+  | { action: 'arm' | 'pause' | 'exit' | 'stop' | 'landing' | 'release'; sessionId: string }
 
 export type DrcLinkRequest = Exclude<DrcSimulationRequest, { action: 'start' }>
 

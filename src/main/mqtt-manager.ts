@@ -51,6 +51,11 @@ export class MqttConnectionManager {
     return [...this.runtimes.values()].map((runtime) => ({ ...runtime }))
   }
 
+  // 当前连接所用的受信档案（含设备清单），供主进程 DRC 门禁解析机场与飞行器关系。
+  getProfile(profileId: string): ConnectionProfile | undefined {
+    return this.connections.get(profileId)?.profile
+  }
+
   async connect(profile: ConnectionProfile, password: string): Promise<OperationResult> {
     return this.runProfileOperation(profile.id, () => this.connectCurrent(profile, password))
   }
