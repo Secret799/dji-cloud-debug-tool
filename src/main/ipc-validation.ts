@@ -30,6 +30,7 @@ import type {
   WhepOfferRequest,
 } from '../shared/contracts'
 import { genericServiceRestriction, mqttJsonMethod } from '../shared/drc-guard'
+import { isDrcKeyCode } from '../shared/drc-keys'
 import {
   MAX_EXPORT_BYTES,
   MAX_EXPORT_RECORDS,
@@ -176,9 +177,29 @@ export const validateDrcSimulation = (value: unknown): DrcSimulationRequest => {
     const gatewaySn = requireGatewaySn(request.gatewaySn)
     return { action, gatewaySn, profileId: validateProfileId(request.profileId), brokerProfileId: validateProfileId(request.brokerProfileId) }
   }
-  requireOnlyKeys(request, action === 'renew' ? ['action', 'sessionId', 'version'] : ['action', 'sessionId'], 'DRC 模拟请求')
+  requireOnlyKeys(request, action === 'renew' ? ['action', 'sessionId', 'version', 'pressedCodes', 'axes', 'deadman'] : ['action', 'sessionId'], 'DRC 模拟请求')
   const sessionId = requireOpaqueId(request.sessionId, '会话 ID')
-  if (action === 'renew') return { action, sessionId, version: requireInteger(request.version, '租约版本', 0, Number.MAX_SAFE_INTEGER) }
+  if (action === 'renew') {
+    const renew: Extract<DrcSimulationRequest, { action: 'renew' }> = { action, sessionId, version: requireInteger(request.version, '租约版本', 0, Number.MAX_SAFE_INTEGER) }
+    if (request.pressedCodes !== undefined) {
+      const codes = request.pressedCodes
+      if (!Array.isArray(codes) || codes.length > 8 || !codes.every(isDrcKeyCode) || new Set(codes).size !== codes.length) {
+        throw new IpcValidationError('按键快照无效')
+      }
+      renew.pressedCodes = [...codes]
+    }
+    if (request.axes !== undefined) {
+      const axes = requirePlainRequest(request.axes, '杆量')
+      requireOnlyKeys(axes, ['roll', 'pitch', 'throttle', 'yaw'], '杆量')
+      const axis = (value: unknown) => {
+        if (typeof value !== 'number' || !Number.isFinite(value) || value < -1 || value > 1) throw new IpcValidationError('杆量必须是 -1 到 1 之间的数')
+        return value
+      }
+      renew.axes = { roll: axis(axes.roll), pitch: axis(axes.pitch), throttle: axis(axes.throttle), yaw: axis(axes.yaw) }
+    }
+    if (request.deadman !== undefined) renew.deadman = requireBoolean(request.deadman, '按住状态')
+    return renew
+  }
   if (action === 'arm' || action === 'exit' || action === 'pause' || action === 'stop' || action === 'landing' || action === 'release') {
     return { action, sessionId }
   }

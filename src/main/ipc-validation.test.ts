@@ -76,6 +76,17 @@ describe('IPC validation', () => {
       expect(() => validateDrcSimulation(invalid)).toThrow()
     }
   })
+  it('validates renew key snapshots and axes against the whitelist and [-1, 1]', () => {
+    const renew = { action: 'renew', sessionId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', version: 2 }
+    const full = { ...renew, pressedCodes: ['KeyW', 'ArrowUp'], axes: { roll: -1, pitch: 1, throttle: 0.5, yaw: 0 }, deadman: true }
+    expect(validateDrcSimulation(full)).toEqual(full)
+    for (const invalid of [
+      { ...full, pressedCodes: ['KeyQ'] }, { ...full, pressedCodes: ['KeyW', 'KeyW'] }, { ...full, pressedCodes: 'KeyW' },
+      { ...full, pressedCodes: Array(9).fill('KeyW') }, { ...full, axes: { ...full.axes, roll: 1.01 } },
+      { ...full, axes: { ...full.axes, yaw: Number.NaN } }, { ...full, axes: { roll: 0, pitch: 0, throttle: 0 } },
+      { ...full, axes: { ...full.axes, gimbal: 0 } }, { ...full, deadman: 1 },
+    ]) expect(() => validateDrcSimulation(invalid)).toThrow()
+  })
   it('keeps the one-step real DRC start unreachable from the link channel', () => {
     const start = { action: 'start', profileId: 'main', brokerProfileId: 'broker', gatewaySn: 'DOCK-1' }
     expect(() => validateDrcLinkAction(start)).toThrow('真实 DRC 须先准备进入并确认')

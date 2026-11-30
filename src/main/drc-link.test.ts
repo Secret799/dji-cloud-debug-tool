@@ -322,7 +322,7 @@ describe('DRC real link controller', () => {
     const s = <T>(value: T) => ({ value, epoch, at: Date.now() })
     return {
       aircraftSn: 'AIR-1', model: s('0-91-1'), firmware: s('10.01.0001'), modeCode: s(17), capacity: s(80),
-      lowThreshold: s(20), seriousThreshold: s(10), controlSource: s(CLOUD), ...patch,
+      lowThreshold: s(20), seriousThreshold: s(10), controlSource: s(CLOUD), hmsBlocking: s(false), ...patch,
     }
   }
 
