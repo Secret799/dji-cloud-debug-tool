@@ -35,6 +35,8 @@ const api: DjiDesktopApi = {
   drc: {
     runtime: () => ipcRenderer.invoke(IPC_CHANNELS.drcRuntime),
     simulate: (request) => ipcRenderer.invoke(IPC_CHANNELS.drcSimulate, request),
+    prepareEnter: (request) => ipcRenderer.invoke(IPC_CHANNELS.drcPrepareEnter, request),
+    enter: (confirmId) => ipcRenderer.invoke(IPC_CHANNELS.drcEnter, confirmId),
     link: (request) => ipcRenderer.invoke(IPC_CHANNELS.drcLink, request),
     onState: (listener) => {
       const handler = (_event: Electron.IpcRendererEvent, state: DrcSnapshot) => listener(state)

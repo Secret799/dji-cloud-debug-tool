@@ -49,6 +49,9 @@ export class DrcSession {
 
   snapshot(): DrcSnapshot { return { ...this.state } }
 
+  // 机场锁（任意会话占用）与 WebDAV 恢复互斥：两者都空闲才允许开始新会话。
+  available(): boolean { return !this.current && !this.restoring }
+
   begin(target: Target, link: DrcLink, allowArm = true): string | undefined {
     if (this.current || this.restoring) return undefined
     const active: Active = {

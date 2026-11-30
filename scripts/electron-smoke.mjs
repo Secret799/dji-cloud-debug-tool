@@ -42,11 +42,15 @@ try {
     runtime: await window.djiApi.drc.runtime(),
     start: await window.djiApi.drc.simulate({ action: 'start', profileId: 'smoke', brokerProfileId: 'smoke', gatewaySn: 'SMOKE' }),
     link: await window.djiApi.drc.link({ action: 'start', profileId: 'smoke', brokerProfileId: 'smoke', gatewaySn: 'SMOKE' }),
+    prepare: await window.djiApi.drc.prepareEnter({ profileId: 'smoke', gatewaySn: 'SMOKE', brokerProfileId: 'smoke', osdFrequency: 10, hsiFrequency: 1 }),
+    enter: await window.djiApi.drc.enter('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'),
   }))
   if (drc.runtime.phase !== 'idle' || drc.start.ok || drc.start.error !== 'DRC 模拟默认关闭') {
     errors.push('drc: simulation IPC must fail closed by default')
   }
-  if (drc.link.ok || drc.link.error !== '真实 DRC 默认关闭') errors.push('drc: real link IPC must fail closed by default')
+  for (const key of ['link', 'prepare', 'enter']) {
+    if (drc[key].ok || drc[key].error !== '真实 DRC 默认关闭') errors.push(`drc: real ${key} IPC must fail closed by default`)
+  }
 
   const drcSubscription = await window.evaluate(() => {
     const unsubscribe = window.djiApi.drc.onTelemetry(() => undefined)

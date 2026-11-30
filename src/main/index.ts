@@ -3,12 +3,16 @@ import { readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { IPC_CHANNELS } from '../shared/channels'
-import type { MapTileProbeResult, MapTileSource, OperationResult } from '../shared/contracts'
+import type { DrcPrepareEnterResult, MapTileProbeResult, MapTileSource, OperationResult } from '../shared/contracts'
 import { TERRAIN_SOURCE_KINDS } from '../shared/contracts'
 import { parseTelemetryLayoutConfig } from '../shared/telemetry-layout'
 import {
   validateConnectionProfile,
   validateDeviceArchives,
+  IpcValidationError,
+  validateDrcConfirmId,
+  validateDrcLinkAction,
+  validateDrcPrepareEnter,
   validateDrcSimulation,
   validateExportMessageOptions,
   validateFirmwareUploadRequest,
@@ -55,7 +59,7 @@ import { MqttConnectionManager } from './mqtt-manager'
 import { DrcSession } from './drc-session'
 import { beginSimulation, simulationBroker } from './drc-simulation'
 import { DRC_LINK_DISABLED, drcLinkAllowed, DrcLinkController } from './drc-link'
-import { resolveDeviceProvider } from '../shared/device-provider'
+import { DrcEnterConfirmations, resolveDrcEnter } from './drc-enter-confirm'
 import { DrcTelemetryBatcher } from './drc-telemetry'
 import { ProfileStore } from './profile-store'
 import { MediaServerStore } from './media-server-store'
@@ -126,6 +130,7 @@ const drcTelemetry = new DrcTelemetryBatcher((batch) => {
     mainWindow.webContents.send(IPC_CHANNELS.drcTelemetry, batch)
   }
 })
+const drcEnterConfirmations = new DrcEnterConfirmations()
 const drcLink = new DrcLinkController({
   session: drcSession,
   runtime: (profileId) => mqttManager?.getRuntime().find(runtime => runtime.profileId === profileId),
@@ -358,26 +363,17 @@ const registerIpc = (): void => {
   const handleDrc = (real: boolean) => async (event: Electron.IpcMainInvokeEvent, raw: unknown): Promise<OperationResult> => {
     if (!(real ? drcLinkEnabled : drcSimulationEnabled)) return { ok: false, error: real ? DRC_LINK_DISABLED : 'DRC 模拟默认关闭' }
     try {
-      const request = validateDrcSimulation(raw)
+      // 真实链路的一步进入已移除：start 在校验层即被拒绝，进入只能走 prepare-enter → enter。
+      const request = real ? validateDrcLinkAction(raw) : validateDrcSimulation(raw)
       if (request.action === 'start') {
         const profiles = await profileStore.list()
         const selected = profiles.find(profile => profile.id === request.profileId)
         const broker = profiles.find(profile => profile.id === request.brokerProfileId)
-        const dock = selected?.devices.find(device => device.sn === request.gatewaySn && device.type === 'dock' && device.enabled !== false)
-        if (!broker || !selected || !dock) return { ok: false, error: '未找到保存的机场或 Broker' }
-        const existingClientIds = profiles.map(profile => profile.clientId)
-        simulationBroker(broker, existingClientIds)
-        const foreground = () => drcWindowFocused() && event.sender === mainWindow?.webContents
-        if (!foreground()) return { ok: false, error: '窗口不在前台' }
-        if (real) {
-          const dockModel = dock.dockModel === 'dock2' || dock.dockModel === 'dock3' ? dock.dockModel : undefined
-          const credentials = dockModel && resolveDeviceProvider(dock) === 'dji' ? await profileStore.getForConnection(broker.id) : undefined
-          if (!dockModel || !credentials) return { ok: false, error: '真实 DRC 仅支持已保存的 DJI Dock 2 / Dock 3' }
-          return drcLink.enter({
-            profile: selected, gatewaySn: request.gatewaySn, dockModel, broker: credentials.profile,
-            password: credentials.password, existingClientIds, stillAllowed: foreground,
-          })
+        if (!broker || !selected?.devices.some(device => device.sn === request.gatewaySn && device.type === 'dock' && device.enabled !== false)) {
+          return { ok: false, error: '未找到保存的机场或 Broker' }
         }
+        simulationBroker(broker, profiles.map(profile => profile.clientId))
+        if (!drcWindowFocused() || event.sender !== mainWindow?.webContents) return { ok: false, error: '窗口不在前台' }
         const epoch = mqttManager.getRuntime().find(runtime => runtime.profileId === selected.id)?.epoch ?? 0
         return beginSimulation(drcSession, { profileId: selected.id, gatewaySn: request.gatewaySn, epoch })
           ? { ok: true } : { ok: false, error: '已有会话或正在恢复 WebDAV' }
@@ -396,6 +392,46 @@ const registerIpc = (): void => {
     }
   }
   handleTrusted(IPC_CHANNELS.drcSimulate, handleDrc(false))
+  const controlEpoch = (profileId: string) => {
+    const runtime = mqttManager.getRuntime().find(item => item.profileId === profileId)
+    return runtime?.status === 'connected' ? runtime.epoch : undefined
+  }
+  handleTrusted(IPC_CHANNELS.drcPrepareEnter, async (event, raw: unknown): Promise<DrcPrepareEnterResult> => {
+    if (!drcLinkEnabled) return { ok: false, error: DRC_LINK_DISABLED }
+    try {
+      const resolved = resolveDrcEnter(await profileStore.list(), validateDrcPrepareEnter(raw))
+      if (typeof resolved === 'string') return { ok: false, error: resolved }
+      if (!drcWindowFocused() || event.sender !== mainWindow?.webContents) return { ok: false, error: '窗口不在前台' }
+      const epoch = controlEpoch(resolved.profile.id)
+      if (epoch === undefined) return { ok: false, error: '控制连接未就绪' }
+      if (!drcSession.available()) return { ok: false, error: '已有 DRC 会话或正在恢复 WebDAV' }
+      return { ok: true, ...drcEnterConfirmations.issue(resolved, epoch, event.sender.id), summary: resolved.summary }
+    } catch (error) {
+      return { ok: false, error: error instanceof IpcValidationError ? error.message : 'DRC 进入请求无效' }
+    }
+  })
+  handleTrusted(IPC_CHANNELS.drcEnter, async (event, raw: unknown): Promise<OperationResult> => {
+    if (!drcLinkEnabled) return { ok: false, error: DRC_LINK_DISABLED }
+    try {
+      const confirmId = validateDrcConfirmId(raw)
+      const foreground = () => drcWindowFocused() && event.sender === mainWindow?.webContents
+      const profiles = await profileStore.list()
+      const pending = drcEnterConfirmations.pendingProfileId()
+      const epoch = pending ? controlEpoch(pending) : undefined
+      const resolved = drcEnterConfirmations.take(confirmId, { profiles, epoch, senderId: event.sender.id, foreground: foreground() })
+      if (typeof resolved === 'string') return { ok: false, error: resolved }
+      const credentials = await profileStore.getForConnection(resolved.broker.id)
+      if (!credentials) return { ok: false, error: '未找到保存的机场或 Broker' }
+      return await drcLink.enter({
+        profile: resolved.profile, gatewaySn: resolved.request.gatewaySn, dockModel: resolved.dockModel,
+        broker: credentials.profile, password: credentials.password, existingClientIds: profiles.map(profile => profile.clientId),
+        osdFrequency: resolved.request.osdFrequency, hsiFrequency: resolved.request.hsiFrequency, stillAllowed: foreground, expectedEpoch: epoch,
+      })
+    } catch (error) {
+      drcEnterConfirmations.clear()
+      return { ok: false, error: error instanceof IpcValidationError ? error.message : 'DRC 进入失败' }
+    }
+  })
   handleTrusted(IPC_CHANNELS.drcLink, handleDrc(true))
   handleTrusted(IPC_CHANNELS.profilesList, () => profileStore.list())
   handleTrusted(IPC_CHANNELS.profilesResolve, (_event, rawProfileId: unknown) => {
