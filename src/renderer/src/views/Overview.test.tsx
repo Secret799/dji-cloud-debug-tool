@@ -294,6 +294,35 @@ describe('device event workspace', () => {
 })
 
 describe('Overview DJI field presentation', () => {
+  const renderDrcTab = (dockModel: string | undefined, linkEnabled: boolean) => renderToStaticMarkup(
+    <Overview
+      profile={{ id: 'profile', name: 'DRC', devices: [{ id: 'dock', name: '测试机场', sn: 'DOCK-1', type: 'dock', dockModel }] } as ConnectionProfile}
+      status="connected"
+      telemetry={[]}
+      selectedDeviceSn="DOCK-1"
+      records={[]}
+      transactions={[]}
+      onPublish={async () => ({ ok: true })}
+      drc={{ state: { phase: 'idle', armed: false }, linkEnabled, telemetry: {}, brokers: [] }}
+    />,
+  )
+
+  it('offers the live flight tab for DJI Dock 2/3 only and never keeps it mounted behind other tabs', () => {
+    for (const model of ['dock2', 'dock3']) {
+      const markup = renderDrcTab(model, true)
+      expect(markup).toContain('<span>实时飞控</span>')
+      expect(markup).not.toContain('drc-tab-disabled')
+      expect(markup).not.toContain('drc-control-panel')
+    }
+    for (const model of ['s24m4', undefined]) expect(renderDrcTab(model, true)).not.toContain('实时飞控')
+  })
+
+  it('greys out the live flight tab with the reason when the real link switch is off', () => {
+    const markup = renderDrcTab('dock2', false)
+    expect(markup).toMatch(/class="drc-tab-disabled" title="真实 DRC 默认关闭：仅开发版设置 DJI_STUDIO_ENABLE_DRC=1 后可用">/)
+    expect(markup).toContain('<span>实时飞控</span><small>关闭</small>')
+  })
+
   it('keeps the command and camera centers mounted behind other workbench tabs', () => {
     const profile = {
       id: 'profile',

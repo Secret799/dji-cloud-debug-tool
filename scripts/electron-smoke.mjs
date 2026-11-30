@@ -45,7 +45,7 @@ try {
     prepare: await window.djiApi.drc.prepareEnter({ profileId: 'smoke', gatewaySn: 'SMOKE', brokerProfileId: 'smoke', osdFrequency: 10, hsiFrequency: 1 }),
     enter: await window.djiApi.drc.enter('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'),
   }))
-  if (drc.runtime.phase !== 'idle' || drc.start.ok || drc.start.error !== 'DRC 模拟默认关闭') {
+  if (drc.runtime.phase !== 'idle' || drc.runtime.linkEnabled !== false || drc.start.ok || drc.start.error !== 'DRC 模拟默认关闭') {
     errors.push('drc: simulation IPC must fail closed by default')
   }
   for (const key of ['link', 'prepare', 'enter']) {

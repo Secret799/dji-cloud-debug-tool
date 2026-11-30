@@ -28,6 +28,8 @@ import type {
   ConnectionStatus,
   DeviceArchive,
   DjiDevice,
+  DrcSnapshot,
+  DrcTelemetryBatch,
   MediaServerProfile,
   MediaServerRuntime,
   MqttMessageRecord,
@@ -176,6 +178,9 @@ const activeSubscriptionChanges = (
 
 export default function App() {
   const [profiles, setProfiles] = useState<ConnectionProfile[]>([])
+  const [drcState, setDrcState] = useState<DrcSnapshot>({ phase: 'idle', armed: false })
+  const [drcLinkEnabled, setDrcLinkEnabled] = useState(false)
+  const [drcTelemetry, setDrcTelemetry] = useState<Record<string, { batch: DrcTelemetryBatch; receivedAt: number }>>({})
   const profilesRef = useRef<ConnectionProfile[]>([])
   const [activeProfileId, setActiveProfileId] = useState('')
   const [statuses, setStatuses] = useState<Record<string, ConnectionStatus>>({})
@@ -913,6 +918,36 @@ export default function App() {
     return () => {
       window.removeEventListener('beforeunload', flushTelemetryCache)
       flushTelemetryCache()
+    }
+  }, [])
+
+  // DRC 会话快照与仪表批次只来自主进程推送；开关状态只用于显示，安全判定仍在主进程。
+  useEffect(() => {
+    let pushed = false
+    void window.djiApi.drc.runtime().then(({ linkEnabled, ...state }) => {
+      setDrcLinkEnabled(linkEnabled)
+      if (!pushed) setDrcState(state)
+    }).catch(() => undefined)
+    const offState = window.djiApi.drc.onState((state) => {
+      pushed = true
+      setDrcState(state)
+    })
+    const offTelemetry = window.djiApi.drc.onTelemetry((batches) => {
+      const receivedAt = Date.now()
+      setDrcTelemetry((current) => {
+        const next = { ...current }
+        for (const batch of batches) {
+          const key = `${batch.profileId}:${batch.gatewaySn}`
+          const prior = next[key]?.batch
+          const samples = prior?.epoch === batch.epoch ? { ...prior.samples, ...batch.samples } : batch.samples
+          next[key] = { batch: { ...batch, samples }, receivedAt }
+        }
+        return next
+      })
+    })
+    return () => {
+      offState()
+      offTelemetry()
     }
   }, [])
 
@@ -1692,6 +1727,12 @@ export default function App() {
                 responderTemplates={responderTemplateConfig}
                 autoResponderEnabled={autoResponderEnabled[activeProfile.id]}
                 onAutoResponderChange={(enabled) => setAutoResponder(activeProfile.id, enabled)}
+                drc={{
+                  state: drcState,
+                  linkEnabled: drcLinkEnabled,
+                  telemetry: drcTelemetry,
+                  brokers: profiles.filter((item) => item.protocol === 'mqtt' || item.protocol === 'mqtts').map(({ id, name }) => ({ id, name })),
+                }}
               />
             </div>
             {activeView === 'map' && (
