@@ -17,6 +17,10 @@ export interface AircraftView {
   seriousThreshold?: Stamped<number>
   firmware?: Stamped<string>
   controlSource?: Stamped<string>
+  // 飞行器 OSD 位置：height 为 WGS84 椭球高，elevation 为相对起飞点高度。
+  position?: Stamped<{ latitude: number; longitude: number; height: number; elevation?: number }>
+  commanderHeight?: Stamped<number>
+  dockPosition?: Stamped<{ latitude: number; longitude: number }>
 }
 
 type Record_ = Pick<MqttMessageRecord, 'direction' | 'retain' | 'topic' | 'payload'>
@@ -25,6 +29,14 @@ type Json = Record<string, unknown>
 
 const isJson = (value: unknown): value is Json => value !== null && typeof value === 'object' && !Array.isArray(value)
 const integer = (value: unknown): number | undefined => Number.isSafeInteger(value) ? value as number : undefined
+const finite = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) ? value : undefined
+// 经纬度同时为 0 视为未定位。
+const coordinates = (data: Json) => {
+  const latitude = finite(data.latitude)
+  const longitude = finite(data.longitude)
+  return latitude !== undefined && longitude !== undefined && Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180
+    && (latitude !== 0 || longitude !== 0) ? { latitude, longitude } : undefined
+}
 const text = (value: unknown, max = 128): string | undefined =>
   typeof value === 'string' && value.length > 0 && value.length <= max ? value : undefined
 const TOPIC = /^(?:thing|sys)\/product\/([A-Za-z0-9_-]{1,128})\/(osd|state|events|status)$/
@@ -68,14 +80,19 @@ export class AircraftStateTracker {
       const model = isJson(child) ? [child.domain, child.type, child.sub_type].map(String).join('-') : undefined
       this.topology.set(key, { value: isJson(child) && model ? { sn: String(child.sn), model } : undefined, epoch, at })
     } else if (gateway && channel === 'osd') {
-      set({ drcState: stamp(integer(data.drc_state)) })
+      set({ drcState: stamp(integer(data.drc_state)), dockPosition: stamp(coordinates(data)) })
     } else if (gateway && channel === 'events' && message.method === 'hms' && Array.isArray(data.list)) {
       // 提醒（1）或警告（2）级、且设备类型为飞行器（domain 0）的 HMS 阻止解锁。
       set({ hmsBlocking: stamp(data.list.some(item => isJson(item) && (integer(item.level) ?? 0) >= 1
         && typeof item.device_type === 'string' && item.device_type.startsWith('0-'))) })
     } else if (aircraft && channel === 'osd') {
       const capacity = isJson(data.battery) ? integer(data.battery.capacity_percent) : undefined
-      set({ modeCode: stamp(integer(data.mode_code)), capacity: stamp(capacity) })
+      const where = coordinates(data)
+      const height = finite(data.height)
+      set({
+        modeCode: stamp(integer(data.mode_code)), capacity: stamp(capacity),
+        position: stamp(where && height !== undefined ? { ...where, height, elevation: finite(data.elevation) } : undefined),
+      })
     } else if (aircraft && channel === 'state') {
       const controlSource = stamp(text(data.control_source))
       set({
@@ -83,6 +100,7 @@ export class AircraftStateTracker {
         lowThreshold: stamp(integer(data.low_battery_warning_threshold)),
         seriousThreshold: stamp(integer(data.serious_low_battery_warning_threshold)),
         firmware: stamp(text(data.firmware_version, 64)),
+        commanderHeight: stamp(finite(data.commander_flight_height)),
       })
       if (controlSource) this.onControlSource?.(profileId, sn, epoch)
     }
@@ -95,7 +113,7 @@ export class AircraftStateTracker {
     const aircraft = aircraftSn ? this.fields.get(`${profileId}:${aircraftSn}`) ?? {} : {}
     const model = topo?.value ? { value: topo.value.model, epoch: topo.epoch, at: topo.at } : undefined
     return {
-      ...aircraft, drcState: gateway.drcState, hmsBlocking: gateway.hmsBlocking, model,
+      ...aircraft, drcState: gateway.drcState, hmsBlocking: gateway.hmsBlocking, dockPosition: gateway.dockPosition, model,
       aircraftSn, declaredAircraftSn: this.declared(profileId, gatewaySn),
     }
   }

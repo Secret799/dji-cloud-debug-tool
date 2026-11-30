@@ -278,6 +278,58 @@ export type DrcPrepareEnterResult =
   | { ok: true; confirmId: string; expiresInMs: number; summary: DrcEnterSummary }
   | { ok: false; error: string }
 
+// 指点飞行目标：WGS84 经纬度与椭球高（不是海拔或相对起飞点高度）。
+export interface FlyToTarget {
+  latitude: number
+  longitude: number
+  height: number
+}
+
+export type FlyToPrepareRequest =
+  | { kind: 'start'; profileId: string; gatewaySn: string; target: FlyToTarget; maxSpeed: number }
+  | { kind: 'update'; profileId: string; gatewaySn: string; taskId: string; target: FlyToTarget; maxSpeed: number }
+  | { kind: 'stop'; profileId: string; gatewaySn: string; taskId: string }
+
+// 脱敏摘要：只含本次将下发的字段与核对用的设备读数；缺失值写「未知」，不编造默认值。
+export interface FlyToSummary {
+  kind: FlyToPrepareRequest['kind']
+  gatewaySn: string
+  profileName: string
+  aircraftSn: string
+  taskId?: string
+  target?: FlyToTarget
+  previousTarget?: FlyToTarget
+  maxSpeed?: number
+  aircraftPosition: string
+  distanceFromDock?: string
+  commanderFlightHeight: string
+  notices: string[]
+}
+
+export type FlyToPrepareResult =
+  | { ok: true; confirmId: string; expiresInMs: number; summary: FlyToSummary }
+  | { ok: false; error: string }
+
+export type FlyToTaskStatus = 'sending' | 'accepted' | 'progress' | 'ok' | 'failed' | 'cancel' | 'rejected' | 'unknown'
+
+export interface FlyToTaskSnapshot {
+  id: string
+  profileId: string
+  gatewaySn: string
+  status: FlyToTaskStatus
+  target: FlyToTarget
+  maxSpeed: number
+  result?: number
+  remainingDistance?: number
+  remainingTime?: number
+  reason?: string
+  stopRequested?: boolean
+}
+
+export interface FlyToSnapshot {
+  task?: FlyToTaskSnapshot
+}
+
 export type DrcTelemetryMethod = 'osd_info_push' | 'hsi_info_push' | 'delay_info_push' | 'drc_drone_state_push'
 
 export interface DrcTelemetryValues {

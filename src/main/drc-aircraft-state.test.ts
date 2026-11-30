@@ -77,6 +77,21 @@ describe('aircraft state tracker', () => {
     expect(tracker.view('p', 'DOCK-1').hmsBlocking).toEqual({ value: false, epoch: 2, at: 100 })
   })
 
+  it('records aircraft ellipsoid position, commander flight height and dock position, ignoring unlocated fixes', () => {
+    const { tracker, send, topo } = setup()
+    topo([{ sn: 'AIR-1', domain: '0', type: 91, sub_type: 1 }])
+    send('thing/product/AIR-1/osd', { data: { latitude: 22.5, longitude: 113.9, height: 88.5, elevation: 30 } })
+    send('thing/product/AIR-1/state', { data: { commander_flight_height: 80 } })
+    send('thing/product/DOCK-1/osd', { data: { latitude: 22.49, longitude: 113.89 } })
+    expect(tracker.view('p', 'DOCK-1')).toMatchObject({
+      position: { value: { latitude: 22.5, longitude: 113.9, height: 88.5, elevation: 30 }, epoch: 1 },
+      commanderHeight: { value: 80, epoch: 1 },
+      dockPosition: { value: { latitude: 22.49, longitude: 113.89 }, epoch: 1 },
+    })
+    send('thing/product/AIR-1/osd', { data: { latitude: 0, longitude: 0, height: 0 } }, false, 2)
+    expect(tracker.view('p', 'DOCK-1').position?.epoch).toBe(1)
+  })
+
   it('clears a profile on disconnect', () => {
     const { tracker, send, topo } = setup()
     topo([{ sn: 'AIR-1', domain: '0', type: 91, sub_type: 1 }])
