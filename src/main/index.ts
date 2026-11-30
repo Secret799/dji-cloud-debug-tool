@@ -3,7 +3,7 @@ import { readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { IPC_CHANNELS } from '../shared/channels'
-import type { DrcPrepareEnterResult, DrcRuntime, MapTileProbeResult, MapTileSource, OperationResult } from '../shared/contracts'
+import type { DrcPrepareEnterResult, DrcRuntime, FlyToPrepareResult, FlyToRuntime, MapTileProbeResult, MapTileSource, OperationResult } from '../shared/contracts'
 import { TERRAIN_SOURCE_KINDS } from '../shared/contracts'
 import { parseTelemetryLayoutConfig } from '../shared/telemetry-layout'
 import {
@@ -14,6 +14,8 @@ import {
   validateDrcLinkAction,
   validateDrcPrepareEnter,
   validateDrcSimulation,
+  validateFlyToPrepare,
+  validateFlyToTaskId,
   validateExportMessageOptions,
   validateFirmwareUploadRequest,
   validateMapTileSource,
@@ -63,6 +65,9 @@ import { DrcEnterConfirmations, resolveDrcEnter } from './drc-enter-confirm'
 import { DrcTelemetryBatcher } from './drc-telemetry'
 import { AircraftStateTracker } from './drc-aircraft-state'
 import { DrcKeyTracker } from './drc-keys'
+import { FlyToSession } from './fly-to-session'
+import { parseFlyToLimits } from './fly-to-target'
+import { StrictServiceCaller } from './services-call'
 import { parseStickSignoff } from './drc-arm-gate'
 import { ProfileStore } from './profile-store'
 import { MediaServerStore } from './media-server-store'
@@ -141,6 +146,27 @@ const aircraftState = new AircraftStateTracker(
   undefined,
   (profileId, sn, epoch) => drcLink.observeControlSource(profileId, sn, epoch),
 )
+const drcRuntime = (profileId: string) => mqttManager?.getRuntime().find(runtime => runtime.profileId === profileId)
+const serviceCaller = new StrictServiceCaller({ publish: (request) => mqttManager.publish(request), runtime: drcRuntime })
+// 指点飞行与真实 DRC 共用 DJI_STUDIO_ENABLE_DRC 开关，另需独立签核 DJI_STUDIO_DRC_FLYTO_SIGNOFF 与场地限值 DJI_STUDIO_FLYTO_LIMITS。
+const flyTo = new FlyToSession({
+  caller: serviceCaller,
+  publish: (request) => mqttManager.publish(request),
+  runtime: drcRuntime,
+  aircraft: (profileId, gatewaySn) => aircraftState.view(profileId, gatewaySn),
+  // 退出未确认（fault）同样视为占用；只有 idle 表示已确认退出。
+  drcActive: (_profileId, gatewaySn) => {
+    const state = drcSession.snapshot()
+    return state.phase !== 'idle' && state.gatewaySn === gatewaySn
+  },
+  limits: parseFlyToLimits(process.env.DJI_STUDIO_FLYTO_LIMITS),
+  signoff: parseStickSignoff(process.env.DJI_STUDIO_DRC_FLYTO_SIGNOFF),
+  onChange: (snapshot) => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send(IPC_CHANNELS.flyToProgress, snapshot)
+    }
+  },
+})
 const drcLink = new DrcLinkController({
   aircraft: (profileId, gatewaySn) => aircraftState.view(profileId, gatewaySn),
   signoff: parseStickSignoff(process.env.DJI_STUDIO_DRC_STICK_SIGNOFF),
@@ -428,6 +454,7 @@ const registerIpc = (): void => {
       const epoch = controlEpoch(resolved.profile.id)
       if (epoch === undefined) return { ok: false, error: '控制连接未就绪' }
       if (!drcSession.available()) return { ok: false, error: '已有 DRC 会话或正在恢复 WebDAV' }
+      if (flyTo.busy(resolved.profile.id, resolved.request.gatewaySn)) return { ok: false, error: '同机场有指点飞行任务未结束，不能进入 DRC' }
       return { ok: true, ...drcEnterConfirmations.issue(resolved, epoch, event.sender.id), summary: resolved.summary }
     } catch (error) {
       return { ok: false, error: error instanceof IpcValidationError ? error.message : 'DRC 进入请求无效' }
@@ -443,6 +470,7 @@ const registerIpc = (): void => {
       const epoch = pending ? controlEpoch(pending) : undefined
       const resolved = drcEnterConfirmations.take(confirmId, { profiles, epoch, senderId: event.sender.id, foreground: foreground() })
       if (typeof resolved === 'string') return { ok: false, error: resolved }
+      if (flyTo.busy(resolved.profile.id, resolved.request.gatewaySn)) return { ok: false, error: '同机场有指点飞行任务未结束，不能进入 DRC' }
       const credentials = await profileStore.getForConnection(resolved.broker.id)
       if (!credentials) return { ok: false, error: '未找到保存的机场或 Broker' }
       return await drcLink.enter({
@@ -456,6 +484,35 @@ const registerIpc = (): void => {
     }
   })
   handleTrusted(IPC_CHANNELS.drcLink, handleDrc(true))
+  handleTrusted(IPC_CHANNELS.flyToRuntime, (): FlyToRuntime => ({ ...flyTo.snapshot(), enabled: drcLinkEnabled }))
+  handleTrusted(IPC_CHANNELS.flyToPrepare, async (event, raw: unknown): Promise<FlyToPrepareResult> => {
+    if (!drcLinkEnabled) return { ok: false, error: DRC_LINK_DISABLED }
+    try {
+      const request = validateFlyToPrepare(raw)
+      const foreground = drcWindowFocused() && event.sender === mainWindow?.webContents
+      return flyTo.prepare(request, { profiles: await profileStore.list(), senderId: event.sender.id, foreground })
+    } catch (error) {
+      return { ok: false, error: error instanceof IpcValidationError ? error.message : '指点飞行请求无效' }
+    }
+  })
+  handleTrusted(IPC_CHANNELS.flyToSubmit, async (event, raw: unknown): Promise<OperationResult> => {
+    if (!drcLinkEnabled) return { ok: false, error: DRC_LINK_DISABLED }
+    try {
+      const confirmId = validateDrcConfirmId(raw)
+      const foreground = drcWindowFocused() && event.sender === mainWindow?.webContents
+      return await flyTo.submit(confirmId, { profiles: await profileStore.list(), senderId: event.sender.id, foreground })
+    } catch (error) {
+      return { ok: false, error: error instanceof IpcValidationError ? error.message : '指点飞行提交失败' }
+    }
+  })
+  handleTrusted(IPC_CHANNELS.flyToRelease, (_event, raw: unknown): OperationResult => {
+    if (!drcLinkEnabled) return { ok: false, error: DRC_LINK_DISABLED }
+    try {
+      return flyTo.release(validateFlyToTaskId(raw))
+    } catch (error) {
+      return { ok: false, error: error instanceof IpcValidationError ? error.message : '任务 ID 无效' }
+    }
+  })
   handleTrusted(IPC_CHANNELS.profilesList, () => profileStore.list())
   handleTrusted(IPC_CHANNELS.profilesResolve, (_event, rawProfileId: unknown) => {
     return profileStore.resolve(validateProfileId(rawProfileId))
@@ -508,6 +565,7 @@ const registerIpc = (): void => {
     try {
       const request = validatePublishRequest(rawRequest)
       if (drcSession.blocksPublish(request.topic, request.payload)) return { ok: false, error: '活跃 DRC 会话不允许通用退出指令' }
+      if (flyTo.blocksPublish(request.topic, request.payload)) return { ok: false, error: '本工具的指点飞行任务未结束，不能通过通用发布发送指点飞行指令' }
       return await mqttManager.publish(request)
     } catch (error) {
       return operationFailure(error)
@@ -848,10 +906,15 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
     if (event.type === 'status') {
       drcTelemetry.clearProfile(event.profileId)
       drcSession.connectionChanged(event.profileId, event.epoch, event.status === 'connected')
+      flyTo.connectionChanged(event.profileId, event.epoch, event.status === 'connected')
     }
     if (event.type === 'message' && event.message.direction === 'in' && event.message.topic.endsWith('/events')) {
       const runtime = mqttManager.getRuntime().find(item => item.profileId === event.profileId)
       if (runtime?.status === 'connected') drcSession.observeEvent(event.profileId, runtime.epoch, event.message)
+    }
+    if (drcLinkEnabled && event.type === 'message') {
+      serviceCaller.observe(event.profileId, event.message)
+      if (flyTo.observe(event.profileId, event.message)) event = { ...event, message: { ...event.message, handledByMain: true } }
     }
     if (event.type === 'message' && drcLink.handleControlMessage(event.profileId, event.message)) {
       event = { ...event, message: { ...event.message, handledByMain: true } }

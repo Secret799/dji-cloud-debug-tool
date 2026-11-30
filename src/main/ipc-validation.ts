@@ -8,6 +8,7 @@ import type {
   DrcLinkRequest,
   DrcPrepareEnterRequest,
   DrcSimulationRequest,
+  FlyToPrepareRequest,
   FirmwareUploadRequest,
   MapLayerKind,
   MapTileSource,
@@ -226,6 +227,37 @@ export const validateDrcPrepareEnter = (value: unknown): DrcPrepareEnterRequest 
 }
 
 export const validateDrcConfirmId = (value: unknown): string => requireOpaqueId(value, '确认 ID')
+
+export const validateFlyToTaskId = (value: unknown): string => requireOpaqueId(value, '任务 ID')
+
+const requireRange = (value: unknown, label: string, min: number, max: number): number => {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+    throw new IpcValidationError(`${label}必须在 ${min} 到 ${max} 之间`)
+  }
+  return value
+}
+
+// 指点飞行准备：只收固定结构的单点目标（WGS84 椭球高）与整数速度；任务 ID 与 Topic 由主进程生成或解析。
+export const validateFlyToPrepare = (value: unknown): FlyToPrepareRequest => {
+  const request = requirePlainRequest(value, '指点飞行请求')
+  const kind = request.kind
+  const base = { profileId: validateProfileId(request.profileId), gatewaySn: requireGatewaySn(request.gatewaySn) }
+  if (kind === 'stop') {
+    requireOnlyKeys(request, ['kind', 'profileId', 'gatewaySn', 'taskId'], '指点飞行请求')
+    return { kind, ...base, taskId: validateFlyToTaskId(request.taskId) }
+  }
+  if (kind !== 'start' && kind !== 'update') throw new IpcValidationError('指点飞行动作无效')
+  requireOnlyKeys(request, kind === 'start' ? ['kind', 'profileId', 'gatewaySn', 'target', 'maxSpeed'] : ['kind', 'profileId', 'gatewaySn', 'taskId', 'target', 'maxSpeed'], '指点飞行请求')
+  const raw = requirePlainRequest(request.target, '目标点')
+  requireOnlyKeys(raw, ['latitude', 'longitude', 'height'], '目标点')
+  const target = {
+    latitude: requireRange(raw.latitude, '纬度', -90, 90),
+    longitude: requireRange(raw.longitude, '经度', -180, 180),
+    height: requireRange(raw.height, '椭球高', 2, 10_000),
+  }
+  const maxSpeed = requireInteger(request.maxSpeed, '最大速度', 1, 15)
+  return kind === 'start' ? { kind, ...base, target, maxSpeed } : { kind, ...base, taskId: validateFlyToTaskId(request.taskId), target, maxSpeed }
+}
 
 const validateArchiveVideo = (value: unknown): DeviceArchiveVideo => {
   const video = requireRecord(value, '档案视频源')

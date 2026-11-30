@@ -330,6 +330,11 @@ export interface FlyToSnapshot {
   task?: FlyToTaskSnapshot
 }
 
+// 初次载入拉取：任务快照加开关状态（与真实 DRC 共用 DJI_STUDIO_ENABLE_DRC，仅供显示）。
+export interface FlyToRuntime extends FlyToSnapshot {
+  enabled: boolean
+}
+
 export type DrcTelemetryMethod = 'osd_info_push' | 'hsi_info_push' | 'delay_info_push' | 'drc_drone_state_push'
 
 export interface DrcTelemetryValues {
@@ -725,6 +730,13 @@ export interface SeiParserEvent {
 }
 
 export interface DjiDesktopApi {
+  flyTo: {
+    runtime: () => Promise<FlyToRuntime>
+    prepare: (request: FlyToPrepareRequest) => Promise<FlyToPrepareResult>
+    submit: (confirmId: string) => Promise<OperationResult>
+    release: (taskId: string) => Promise<OperationResult>
+    onProgress: (listener: (snapshot: FlyToSnapshot) => void) => () => void
+  }
   drc: {
     runtime: () => Promise<DrcRuntime>
     simulate: (request: DrcSimulationRequest) => Promise<OperationResult>
