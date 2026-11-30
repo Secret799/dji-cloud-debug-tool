@@ -1055,7 +1055,7 @@ try {
         && telemetryText.includes('31.2304')
     })
     const aircraftWorkbenchTabs = window.locator('.device-tabs')
-    for (const hiddenTab of ['事件', '历史', '指令', '负载', '远程日志', '固件升级']) {
+    for (const hiddenTab of ['事件', '历史', '指令', '负载', '实时飞控', '指点飞行', '远程日志', '固件升级']) {
       if (await aircraftWorkbenchTabs.locator('button').filter({ hasText: hiddenTab }).count()) {
         errors.push(`aircraft: should not display the ${hiddenTab} workbench tab`)
       }
@@ -1111,13 +1111,26 @@ try {
   if (traceTabIndex < 0 || deviceTabLabels.includes('历史') || deviceTabLabels.includes('消息')) {
     errors.push(`overview: device workbench should expose only the trace tab (${JSON.stringify(deviceTabLabels)})`)
   }
+  for (const movedTab of ['实时飞控', '指点飞行', '远程日志', '固件升级']) {
+    if (deviceTabLabels.includes(movedTab)) {
+      errors.push(`overview: ${movedTab} should live under commands instead of top-level device tabs (${JSON.stringify(deviceTabLabels)})`)
+    }
+  }
   const waylineTab = window.locator('.device-tabs button').filter({ hasText: '航线' })
   await waylineTab.click()
   const flightId = window.getByLabel(/flight_id/)
   await flightId.fill('smoke-wayline-draft')
+  await window.getByRole('button', { name: '指令', exact: true }).click()
+  const commandSubTabLabels = await window.locator('.control-center-workspace .command-category-bar button span').allTextContents()
+  for (const expectedSubTab of ['远程调试', '飞行控制', '相机与云台', '实时飞控', '指点飞行', '远程日志', '固件升级']) {
+    if (!commandSubTabLabels.includes(expectedSubTab)) {
+      errors.push(`commands: missing ${expectedSubTab} sub-tab (${JSON.stringify(commandSubTabLabels)})`)
+    }
+  }
   await window.getByRole('button', { name: '固件升级', exact: true }).click()
   await waylineTab.click()
   if (await flightId.inputValue() !== 'smoke-wayline-draft') errors.push('wayline: draft lost on tab change')
+  await window.getByRole('button', { name: '指令', exact: true }).click()
   await window.getByRole('button', { name: '固件升级', exact: true }).click()
   await window.locator('.firmware-workspace').waitFor({ state: 'visible' })
   if (await window.locator('.firmware-file-picker').count() !== 1) {
@@ -1238,6 +1251,7 @@ try {
     { timeout: 5_000 },
   )
   await window.getByRole('button', { name: '指令', exact: true }).click()
+  await window.getByRole('button', { name: '远程调试', exact: true }).click()
   await window.locator('.command-center').waitFor({ state: 'visible' })
   const commandContentHeight = await window.locator('.control-center-content').evaluate((element) => element.getBoundingClientRect().height)
   if (commandContentHeight < 300) {
@@ -1263,6 +1277,7 @@ try {
     errors.push('commands receipt: trace focus did not select the failed transaction')
   }
   await window.getByRole('button', { name: '指令', exact: true }).click()
+  await window.getByRole('button', { name: '远程调试', exact: true }).click()
   await window.locator('.command-center').waitFor({ state: 'visible' })
   await window.locator('.remote-debug-console').waitFor({ state: 'visible' })
   const lockedDebugText = await window.locator('.remote-debug-console').innerText()
