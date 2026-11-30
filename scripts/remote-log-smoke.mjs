@@ -143,6 +143,7 @@ try {
   await browserWindow.evaluate((instance) => instance.setContentSize(1480, 920))
   await window.waitForFunction(() => window.innerWidth === 1480 && window.innerHeight === 920)
   await window.getByRole('button', { name: '设备', exact: true }).click()
+  await window.getByRole('button', { name: '指令', exact: true }).click()
   await window.getByRole('button', { name: '远程日志', exact: true }).click()
   await window.locator('.remote-log-center').waitFor({ state: 'visible' })
   if (await window.getByText('目标机场', { exact: true }).count()) errors.push('Redundant target dock selector is still visible')
@@ -198,7 +199,7 @@ try {
   }
 
   const layout = await window.evaluate(() => {
-    const selectors = ['.remote-log-center', '.remote-log-toolbar', '.remote-log-layout', '.remote-log-files', '.remote-log-upload', '.remote-log-progress-panel']
+    const selectors = ['.control-center-workspace .command-category-bar', '.remote-log-center', '.remote-log-toolbar', '.remote-log-layout', '.remote-log-files', '.remote-log-upload', '.remote-log-progress-panel']
     return {
       viewport: { width: window.innerWidth, height: window.innerHeight },
       elements: selectors.map((selector) => {
@@ -235,7 +236,7 @@ try {
   await browserWindow.evaluate((instance) => instance.setContentSize(1200, 680))
   await window.waitForFunction(() => window.innerWidth === 1200 && window.innerHeight === 680)
   const compactLayout = await window.evaluate(async () => {
-    const scroller = document.querySelector('.device-tab-content.logs-tab')
+    const scroller = document.querySelector('.control-center-content')
     const center = document.querySelector('.remote-log-center')
     const progress = document.querySelector('.remote-log-progress-panel')
     if (!(scroller instanceof HTMLElement) || !(center instanceof HTMLElement) || !(progress instanceof HTMLElement)) {

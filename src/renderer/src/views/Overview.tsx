@@ -584,7 +584,9 @@ export function CommandHistory({
   )
 }
 
-type WorkbenchTab = 'remote' | 'payload' | 'events' | 'logs' | 'firmware' | 'wayline' | 'trace' | 'commands' | 'drc' | 'flyto'
+type WorkbenchTab = 'remote' | 'payload' | 'events' | 'wayline' | 'trace' | 'commands'
+type CommandCenterCategory = 'debug' | 'flight' | 'payload'
+type CommandSubTab = CommandCenterCategory | 'drc' | 'flyto' | 'logs' | 'firmware'
 
 const deviceTypeCopy = {
   dock: { label: '机场', model: 'DJI Dock', icon: RadioTower },
@@ -1457,6 +1459,8 @@ export function Overview({
   flyTo,
 }: OverviewProps) {
   const [activeTab, setActiveTab] = useState<WorkbenchTab>('remote')
+  const [activeCommandTab, setActiveCommandTab] = useState<CommandSubTab>('debug')
+  const [commandCategory, setCommandCategory] = useState<CommandCenterCategory>('debug')
   const [localTraceFocus, setLocalTraceFocus] = useState<TraceFocus>()
   const [activeTelemetryTab, setActiveTelemetryTab] = useState<TelemetryTabId>('operation')
   const [activeTelemetrySection, setActiveTelemetrySection] = useState<TelemetrySectionId>()
@@ -1475,6 +1479,8 @@ export function Overview({
 
   useEffect(() => {
     setActiveTab('remote')
+    setActiveCommandTab('debug')
+    setCommandCategory('debug')
   }, [deviceSn])
   const deviceType = configured?.type ?? selected?.type
   const topologyProductKey = selected?.identity ? djiProductKey(selected.identity) : undefined
@@ -1699,7 +1705,7 @@ export function Overview({
     : '尚未上报'
   const supportsRemoteLogs = deviceType === 'dock' && gatewayCapabilities.remoteLogs
   const supportsFirmwareUpgrade = deviceType === 'dock' && gatewayCapabilities.firmwareUpgrade
-  // 实时飞控只对已保存的 DJI Dock 2/3 显示；SuperDock 不开放。开关关闭时仍显示页签，但灰显并在页内写原因。
+  // 实时飞控只对已保存的 DJI Dock 2/3 显示；SuperDock 不开放。开关关闭时仍显示子页签，但灰显并在页内写原因。
   const drcTab = drcEntry(configured, drc?.linkEnabled ?? false)
   // 指点飞行与实时飞控同一机型门禁与开关，SuperDock 不开放。
   const flyToTab = drcEntry(configured, flyTo?.enabled ?? false)
@@ -1707,31 +1713,42 @@ export function Overview({
     { id: 'remote', label: '遥测', icon: Activity },
     { id: 'events', label: '事件', icon: Bell, count: eventActivities.length },
     { id: 'commands', label: '指令', icon: Command },
-    { id: 'drc', label: '实时飞控', icon: Gamepad2 },
-    { id: 'flyto', label: '指点飞行', icon: MapPin },
     { id: 'payload', label: '负载', icon: Box, count: payloadIndexes.length },
     { id: 'trace', label: '报文', icon: MessagesSquare, count: deviceRecords.length },
-    { id: 'logs', label: '远程日志', icon: FileArchive },
-    { id: 'firmware', label: '固件升级', icon: Package },
     { id: 'wayline', label: '航线', icon: Plane },
   ]
   const configuredTabs = configured
     ? tabs.filter((tab) => (
         (tab.id !== 'commands' || gatewayCapabilities.deviceControl)
         && (tab.id !== 'payload' || gatewayCapabilities.payload)
-        && (tab.id !== 'logs' || supportsRemoteLogs)
-        && (tab.id !== 'firmware' || supportsFirmwareUpgrade)
         && (tab.id !== 'wayline' || deviceType === 'dock' && gatewayCapabilities.wayline)
-        && (tab.id !== 'drc' || Boolean(drc) && drcTab.visible)
-        && (tab.id !== 'flyto' || Boolean(flyTo) && flyToTab.visible)
       ))
-    : tabs.filter((tab) => tab.id !== 'drc' && tab.id !== 'flyto' && tab.id !== 'commands' && tab.id !== 'payload' && tab.id !== 'logs' && tab.id !== 'firmware' && tab.id !== 'wayline')
+    : tabs.filter((tab) => tab.id !== 'commands' && tab.id !== 'payload' && tab.id !== 'wayline')
   const visibleTabs = deviceType === 'aircraft'
     ? configuredTabs.filter((tab) => tab.id === 'remote' || tab.id === 'trace')
     : deviceType === 'dock'
       ? configuredTabs
       : configuredTabs.filter((tab) => tab.id !== 'payload')
   const activeWorkbenchTab = visibleTabs.some((tab) => tab.id === activeTab) ? activeTab : 'remote'
+  const commandSubTabs: { id: CommandSubTab; label: string; icon: typeof Activity; disabledOff?: boolean; title?: string }[] = [
+    { id: 'debug', label: '远程调试', icon: Wrench },
+    { id: 'flight', label: '飞行控制', icon: Plane },
+    { id: 'payload', label: '相机与云台', icon: Camera },
+    ...(Boolean(drc) && drcTab.visible
+      ? [{ id: 'drc' as const, label: '实时飞控', icon: Gamepad2, disabledOff: !drcTab.enabled, title: !drcTab.enabled ? drcTab.reason : undefined }]
+      : []),
+    ...(Boolean(flyTo) && flyToTab.visible
+      ? [{ id: 'flyto' as const, label: '指点飞行', icon: MapPin, disabledOff: !flyToTab.enabled, title: !flyToTab.enabled ? FLYTO_DISABLED_REASON : undefined }]
+      : []),
+    ...(supportsRemoteLogs ? [{ id: 'logs' as const, label: '远程日志', icon: FileArchive }] : []),
+    ...(supportsFirmwareUpgrade ? [{ id: 'firmware' as const, label: '固件升级', icon: Package }] : []),
+  ]
+  const activeCommandSection: CommandSubTab = commandSubTabs.some((tab) => tab.id === activeCommandTab)
+    ? activeCommandTab
+    : 'debug'
+  const isCommandCenterSection = activeCommandSection === 'debug'
+    || activeCommandSection === 'flight'
+    || activeCommandSection === 'payload'
   const activeTraceFocus = traceFocus ?? localTraceFocus
   const openTrace = (focus: TraceFocus): void => {
     setLocalTraceFocus(focus)
@@ -2216,18 +2233,14 @@ export function Overview({
         <nav className="device-tabs" aria-label="设备功能">
           {visibleTabs.map((tab) => {
             const Icon = tab.icon
-            const entry = tab.id === 'drc' ? drcTab : tab.id === 'flyto' ? flyToTab : undefined
-            const drcOff = Boolean(entry?.visible && !entry.enabled)
             return (
               <button
                 key={tab.id}
-                className={[activeWorkbenchTab === tab.id ? 'active' : '', drcOff ? 'drc-tab-disabled' : ''].filter(Boolean).join(' ')}
-                title={drcOff ? (tab.id === 'flyto' ? FLYTO_DISABLED_REASON : drcTab.visible ? drcTab.reason : undefined) : undefined}
+                className={activeWorkbenchTab === tab.id ? 'active' : ''}
                 onClick={() => setActiveTab(tab.id)}
               >
                 <Icon size={16} /><span>{tab.label}</span>
                 {tab.count !== undefined && <small>{tab.count}</small>}
-                {drcOff && <small>关闭</small>}
               </button>
             )
           })}
@@ -2415,32 +2428,36 @@ export function Overview({
               onAutoResponderChange={onAutoResponderChange}
             />
           )}
-          {activeWorkbenchTab === 'flyto' && flyTo && (
-            <FlyToPanel
-              key={`${profile.id}:${deviceSn}`}
-              profileId={profile.id}
-              gatewaySn={deviceSn}
-              snapshot={flyTo.snapshot}
-              enabled={flyToTab.visible && flyToTab.enabled}
-              draft={flyTo.draft}
-              onDiscardDraft={flyTo.onDiscardDraft}
-            />
-          )}
-          {activeWorkbenchTab === 'drc' && drc && (
-            <DrcControlPanel
-              key={`${profile.id}:${deviceSn}`}
-              profileId={profile.id}
-              gatewaySn={deviceSn}
-              brokers={drc.brokers}
-              state={drc.state}
-              linkEnabled={drcTab.visible && drcTab.enabled}
-              telemetry={drc.telemetry[`${profile.id}:${deviceSn}`]}
-            />
-          )}
-          {configured && gatewayCapabilities.deviceControl && <section className="control-center-workspace" hidden={activeWorkbenchTab !== 'commands'}>
-            <div className="control-center-content controls">
-              {onPublish && configured && (
-                <div className="persistent-command-center" hidden={activeWorkbenchTab !== 'commands'}>
+          {configured && gatewayCapabilities.deviceControl && (
+            <section className="control-center-workspace" hidden={activeWorkbenchTab !== 'commands'}>
+              <nav className="command-category-bar" aria-label="指令功能">
+                {commandSubTabs.map((tab) => {
+                  const Icon = tab.icon
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      className={[
+                        activeCommandSection === tab.id ? 'active' : '',
+                        tab.disabledOff ? 'drc-tab-disabled' : '',
+                      ].filter(Boolean).join(' ')}
+                      title={tab.title}
+                      onClick={() => {
+                        setActiveCommandTab(tab.id)
+                        if (tab.id === 'debug' || tab.id === 'flight' || tab.id === 'payload') {
+                          setCommandCategory(tab.id)
+                        }
+                      }}
+                    >
+                      <Icon size={16} /><span>{tab.label}</span>
+                      {tab.disabledOff && <small>关闭</small>}
+                    </button>
+                  )
+                })}
+              </nav>
+              <div className="control-center-content controls">
+                {onPublish && configured && (
+                  <div className="persistent-command-center" hidden={activeWorkbenchTab !== 'commands' || !isCommandCenterSection}>
                     <CommandCenter
                       profile={profile}
                       status={status}
@@ -2452,48 +2469,79 @@ export function Overview({
                       onNotify={onNotify}
                       onOpenMediaPreview={onOpenMediaPreview}
                       allowedCategories={['debug', 'flight', 'payload']}
+                      showCategoryBar={false}
+                      activeCategory={commandCategory}
+                      onCategoryChange={(next) => {
+                        if (next === 'debug' || next === 'flight' || next === 'payload') {
+                          setCommandCategory(next)
+                          setActiveCommandTab(next)
+                        }
+                      }}
                       mediaServers={mediaServers}
                       transactions={transactions.filter((transaction) => transaction.gatewaySn === gatewaySn)}
                       onOpenTrace={openTrace}
                     />
-                </div>
-              )}
-            </div>
-          </section>}
-          {supportsRemoteLogs && onPublish && onNotify && onOpenOssManager && onSelectObjectStorage && (
-            <div className="persistent-remote-log-center" hidden={activeWorkbenchTab !== 'logs'}>
-              <RemoteLogCenter
-                profileId={profile.id}
-                gatewaySn={deviceSn}
-                status={status}
-                busy={busy}
-                records={records}
-                objectStorageProfiles={objectStorageProfiles}
-                activeObjectStorageId={activeObjectStorageId}
-                onSelectObjectStorage={onSelectObjectStorage}
-                onPublish={onPublish}
-                onNotify={onNotify}
-                onOpenOssManager={onOpenOssManager}
-              />
-            </div>
-          )}
-          {supportsFirmwareUpgrade && onService && onSelectObjectStorage && onOpenOssManager && (
-            <div className="persistent-firmware-center" hidden={activeWorkbenchTab !== 'firmware'}>
-              <FirmwareUpgradeCenter
-                profile={profile}
-                gatewaySn={deviceSn}
-                status={status}
-                busy={busy}
-                telemetry={telemetry}
-                records={records}
-                objectStorageProfiles={objectStorageProfiles}
-                activeObjectStorageId={activeObjectStorageId}
-                onSelectObjectStorage={onSelectObjectStorage}
-                onOpenOssManager={onOpenOssManager}
-                onService={onService}
-                onNotify={onNotify}
-              />
-            </div>
+                  </div>
+                )}
+                {activeWorkbenchTab === 'commands' && activeCommandSection === 'drc' && drc && (
+                  <DrcControlPanel
+                    key={`${profile.id}:${deviceSn}`}
+                    profileId={profile.id}
+                    gatewaySn={deviceSn}
+                    brokers={drc.brokers}
+                    state={drc.state}
+                    linkEnabled={drcTab.visible && drcTab.enabled}
+                    telemetry={drc.telemetry[`${profile.id}:${deviceSn}`]}
+                  />
+                )}
+                {activeWorkbenchTab === 'commands' && activeCommandSection === 'flyto' && flyTo && (
+                  <FlyToPanel
+                    key={`${profile.id}:${deviceSn}`}
+                    profileId={profile.id}
+                    gatewaySn={deviceSn}
+                    snapshot={flyTo.snapshot}
+                    enabled={flyToTab.visible && flyToTab.enabled}
+                    draft={flyTo.draft}
+                    onDiscardDraft={flyTo.onDiscardDraft}
+                  />
+                )}
+                {supportsRemoteLogs && onPublish && onNotify && onOpenOssManager && onSelectObjectStorage && (
+                  <div className="persistent-remote-log-center" hidden={activeWorkbenchTab !== 'commands' || activeCommandSection !== 'logs'}>
+                    <RemoteLogCenter
+                      profileId={profile.id}
+                      gatewaySn={deviceSn}
+                      status={status}
+                      busy={busy}
+                      records={records}
+                      objectStorageProfiles={objectStorageProfiles}
+                      activeObjectStorageId={activeObjectStorageId}
+                      onSelectObjectStorage={onSelectObjectStorage}
+                      onPublish={onPublish}
+                      onNotify={onNotify}
+                      onOpenOssManager={onOpenOssManager}
+                    />
+                  </div>
+                )}
+                {supportsFirmwareUpgrade && onService && onSelectObjectStorage && onOpenOssManager && (
+                  <div className="persistent-firmware-center" hidden={activeWorkbenchTab !== 'commands' || activeCommandSection !== 'firmware'}>
+                    <FirmwareUpgradeCenter
+                      profile={profile}
+                      gatewaySn={deviceSn}
+                      status={status}
+                      busy={busy}
+                      telemetry={telemetry}
+                      records={records}
+                      objectStorageProfiles={objectStorageProfiles}
+                      activeObjectStorageId={activeObjectStorageId}
+                      onSelectObjectStorage={onSelectObjectStorage}
+                      onOpenOssManager={onOpenOssManager}
+                      onService={onService}
+                      onNotify={onNotify}
+                    />
+                  </div>
+                )}
+              </div>
+            </section>
           )}
           {configured && gatewayCapabilities.wayline && deviceType === 'dock' && onService && onSelectObjectStorage && onOpenOssManager && (
             <section hidden={activeWorkbenchTab !== 'wayline'}><WaylineTaskCenter key={deviceSn} dock3={usesDock3Metadata}

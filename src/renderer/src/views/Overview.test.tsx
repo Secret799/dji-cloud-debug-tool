@@ -294,6 +294,12 @@ describe('device event workspace', () => {
 })
 
 describe('Overview DJI field presentation', () => {
+  const extractDeviceTabs = (markup: string): string =>
+    markup.match(/<nav class="device-tabs"[\s\S]*?<\/nav>/)?.[0] ?? ''
+
+  const extractCommandSubTabs = (markup: string): string =>
+    markup.match(/<nav class="command-category-bar"[\s\S]*?<\/nav>/)?.[0] ?? ''
+
   const renderDrcTab = (dockModel: string | undefined, linkEnabled: boolean) => renderToStaticMarkup(
     <Overview
       profile={{ id: 'profile', name: 'DRC', devices: [{ id: 'dock', name: '测试机场', sn: 'DOCK-1', type: 'dock', dockModel }] } as ConnectionProfile}
@@ -308,29 +314,44 @@ describe('Overview DJI field presentation', () => {
     />,
   )
 
-  it('offers the live flight tab for DJI Dock 2/3 only and never keeps it mounted behind other tabs', () => {
+  it('offers the live flight sub-tab under commands for DJI Dock 2/3 only and never keeps it mounted behind other tabs', () => {
     for (const model of ['dock2', 'dock3']) {
       const markup = renderDrcTab(model, true)
-      expect(markup).toContain('<span>实时飞控</span>')
-      expect(markup).not.toContain('drc-tab-disabled')
+      const deviceTabs = extractDeviceTabs(markup)
+      const commandSubTabs = extractCommandSubTabs(markup)
+      expect(deviceTabs).not.toContain('实时飞控')
+      expect(commandSubTabs).toContain('<span>实时飞控</span>')
+      expect(commandSubTabs).not.toContain('drc-tab-disabled')
       expect(markup).not.toContain('drc-control-panel')
     }
-    for (const model of ['s24m4', undefined]) expect(renderDrcTab(model, true)).not.toContain('实时飞控')
+    for (const model of ['s24m4', undefined]) {
+      const markup = renderDrcTab(model, true)
+      expect(extractDeviceTabs(markup)).not.toContain('实时飞控')
+      expect(extractCommandSubTabs(markup)).not.toContain('实时飞控')
+    }
   })
 
-  it('offers the FlyTo tab for DJI Dock 2/3 only, unmounted until opened, and greys it out when the switch is off', () => {
+  it('offers the FlyTo sub-tab under commands for DJI Dock 2/3 only, unmounted until opened, and greys it out when the switch is off', () => {
     const on = renderDrcTab('dock3', true)
-    expect(on).toContain('<span>指点飞行</span>')
+    expect(extractDeviceTabs(on)).not.toContain('指点飞行')
+    const onSubTabs = extractCommandSubTabs(on)
+    expect(onSubTabs).toContain('<span>指点飞行</span>')
+    expect(onSubTabs.indexOf('<span>实时飞控</span>')).toBeGreaterThan(onSubTabs.indexOf('<span>相机与云台</span>'))
+    expect(onSubTabs.indexOf('<span>指点飞行</span>')).toBeGreaterThan(onSubTabs.indexOf('<span>实时飞控</span>'))
+    expect(onSubTabs.indexOf('<span>远程日志</span>')).toBeGreaterThan(onSubTabs.indexOf('<span>指点飞行</span>'))
+    expect(onSubTabs.indexOf('<span>固件升级</span>')).toBeGreaterThan(onSubTabs.indexOf('<span>远程日志</span>'))
     expect(on).not.toContain('flyto-panel')
     expect(on).not.toContain('地图草稿')
     expect(renderDrcTab('s24m4', true)).not.toContain('指点飞行')
-    expect(renderDrcTab('dock2', false)).toMatch(/class="drc-tab-disabled" title="指点飞行默认关闭：仅开发版设置 DJI_STUDIO_ENABLE_DRC=1 后可用">.*<span>指点飞行<\/span><small>关闭<\/small>/)
+    const offSubTabs = extractCommandSubTabs(renderDrcTab('dock2', false))
+    expect(offSubTabs).toMatch(/class="drc-tab-disabled" title="指点飞行默认关闭：仅开发版设置 DJI_STUDIO_ENABLE_DRC=1 后可用">.*<span>指点飞行<\/span><small>关闭<\/small>/)
   })
 
-  it('greys out the live flight tab with the reason when the real link switch is off', () => {
+  it('greys out the live flight sub-tab with the reason when the real link switch is off', () => {
     const markup = renderDrcTab('dock2', false)
-    expect(markup).toMatch(/class="drc-tab-disabled" title="真实 DRC 默认关闭：仅开发版设置 DJI_STUDIO_ENABLE_DRC=1 后可用">/)
-    expect(markup).toContain('<span>实时飞控</span><small>关闭</small>')
+    const commandSubTabs = extractCommandSubTabs(markup)
+    expect(commandSubTabs).toMatch(/class="drc-tab-disabled" title="真实 DRC 默认关闭：仅开发版设置 DJI_STUDIO_ENABLE_DRC=1 后可用">/)
+    expect(commandSubTabs).toContain('<span>实时飞控</span><small>关闭</small>')
   })
 
   it('keeps the command and camera centers mounted behind other workbench tabs', () => {
@@ -379,6 +400,8 @@ describe('Overview DJI field presentation', () => {
 
     expect(markup).toContain('class="persistent-remote-log-center" hidden=""')
     expect(markup).toContain('class="persistent-firmware-center" hidden=""')
+    expect(extractCommandSubTabs(markup)).toContain('<span>远程日志</span>')
+    expect(extractCommandSubTabs(markup)).toContain('<span>固件升级</span>')
   })
 
   it('does not restore a reported live state while MQTT is disconnected', () => {
@@ -608,11 +631,21 @@ describe('Overview DJI field presentation', () => {
 
     expect(markup).toContain('<span>设备厂商</span><strong>草莓创新</strong>')
     expect(markup).toContain('<span>设备型号</span><strong title="3-88105-0">S25M400</strong>')
-    const deviceTabs = markup.match(/<nav class="device-tabs"[\s\S]*?<\/nav>/)?.[0] ?? ''
+    const deviceTabs = extractDeviceTabs(markup)
     expect(deviceTabs).toContain('<span>指令</span>')
     expect(deviceTabs).toContain('<span>负载</span>')
+    expect(deviceTabs).not.toContain('<span>实时飞控</span>')
+    expect(deviceTabs).not.toContain('<span>指点飞行</span>')
     expect(deviceTabs).not.toContain('<span>远程日志</span>')
     expect(deviceTabs).not.toContain('<span>固件升级</span>')
+    const commandSubTabs = extractCommandSubTabs(markup)
+    expect(commandSubTabs).toContain('<span>远程调试</span>')
+    expect(commandSubTabs).toContain('<span>飞行控制</span>')
+    expect(commandSubTabs).toContain('<span>相机与云台</span>')
+    expect(commandSubTabs).not.toContain('<span>实时飞控</span>')
+    expect(commandSubTabs).not.toContain('<span>指点飞行</span>')
+    expect(commandSubTabs).not.toContain('<span>远程日志</span>')
+    expect(commandSubTabs).not.toContain('<span>固件升级</span>')
     expect(markup).toContain('机场推杆')
     expect(markup).not.toContain('机场补光灯')
   })
@@ -773,9 +806,19 @@ describe('Overview DJI field presentation', () => {
     expect(markup).toContain('DJI Pilot')
     expect(markup).toContain('<span>固件版本</span><strong title="尚未上报">尚未上报</strong>')
     expect(markup).not.toContain('切换设备')
-    const pilotTabs = markup.match(/<nav class="device-tabs"[\s\S]*?<\/nav>/)?.[0] ?? ''
+    const pilotTabs = extractDeviceTabs(markup)
+    expect(pilotTabs).not.toContain('<span>实时飞控</span>')
+    expect(pilotTabs).not.toContain('<span>指点飞行</span>')
     expect(pilotTabs).not.toContain('<span>远程日志</span>')
     expect(pilotTabs).not.toContain('<span>固件升级</span>')
+    const pilotCommandSubTabs = extractCommandSubTabs(markup)
+    expect(pilotCommandSubTabs).toContain('<span>远程调试</span>')
+    expect(pilotCommandSubTabs).toContain('<span>飞行控制</span>')
+    expect(pilotCommandSubTabs).toContain('<span>相机与云台</span>')
+    expect(pilotCommandSubTabs).not.toContain('<span>实时飞控</span>')
+    expect(pilotCommandSubTabs).not.toContain('<span>指点飞行</span>')
+    expect(pilotCommandSubTabs).not.toContain('<span>远程日志</span>')
+    expect(pilotCommandSubTabs).not.toContain('<span>固件升级</span>')
   })
 
   it('maps the aircraft model key instead of displaying a payload index', () => {
@@ -1075,15 +1118,27 @@ describe('Overview DJI field presentation', () => {
     expect(markup).not.toContain('31.5 °C')
     expect(markup).toContain('机场在线')
     expect(markup).toContain('DJI Dock 2')
-    const deviceTabs = markup.match(/<nav class="device-tabs"[\s\S]*?<\/nav>/)?.[0] ?? ''
+    const deviceTabs = extractDeviceTabs(markup)
+    expect(deviceTabs).toContain('<span>遥测</span>')
+    expect(deviceTabs).toContain('<span>事件</span>')
     expect(deviceTabs).toContain('<span>指令</span>')
-    expect(deviceTabs).toContain('<span>远程日志</span>')
-    expect(deviceTabs).toContain('<span>固件升级</span>')
     expect(deviceTabs).toContain('<span>负载</span><small>0</small>')
+    expect(deviceTabs).toContain('<span>报文</span>')
+    expect(deviceTabs).toContain('<span>航线</span>')
+    expect(deviceTabs).not.toContain('<span>实时飞控</span>')
+    expect(deviceTabs).not.toContain('<span>指点飞行</span>')
+    expect(deviceTabs).not.toContain('<span>远程日志</span>')
+    expect(deviceTabs).not.toContain('<span>固件升级</span>')
     expect(deviceTabs.indexOf('<span>负载</span>')).toBeGreaterThan(deviceTabs.indexOf('<span>指令</span>'))
-    expect(deviceTabs.indexOf('<span>远程日志</span>')).toBeGreaterThan(deviceTabs.indexOf('<span>报文</span>'))
+    expect(deviceTabs.indexOf('<span>航线</span>')).toBeGreaterThan(deviceTabs.indexOf('<span>报文</span>'))
     expect(deviceTabs).not.toContain('<span>历史</span>')
     expect(deviceTabs).not.toContain('<span>消息</span>')
+    const commandSubTabs = extractCommandSubTabs(markup)
+    expect(commandSubTabs).toContain('<span>远程调试</span>')
+    expect(commandSubTabs).toContain('<span>飞行控制</span>')
+    expect(commandSubTabs).toContain('<span>相机与云台</span>')
+    expect(commandSubTabs).toContain('<span>远程日志</span>')
+    expect(commandSubTabs).toContain('<span>固件升级</span>')
     expect(markup).toContain('aria-label="舱盖状态字段详情"')
     expect(markup).toContain('aria-label="搜索遥测字段"')
     expect(markup).toContain('placeholder="搜索名称或原始字段名"')

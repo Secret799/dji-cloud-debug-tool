@@ -1525,7 +1525,8 @@ textarea {
   overflow: hidden;
 }
 
-.device-tab-content.payload-tab {
+.device-tab-content.payload-tab,
+.device-tab-content.commands-tab {
   overflow: hidden;
 }
 
@@ -3274,19 +3275,40 @@ textarea {
 
 .control-center-workspace {
   display: grid;
-  min-height: 100%;
-  /* 远程日志、固件升级已提升为一级页签，控制中心只剩内容区，不再预留子页签条高度 */
-  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+  grid-template-rows: auto minmax(0, 1fr);
 }
 
 .control-center-workspace[hidden] {
   display: none;
 }
 
+.control-center-workspace > .command-category-bar {
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
 .control-center-content {
   min-width: 0;
   min-height: 0;
   overflow: auto;
+}
+
+.persistent-command-center,
+.persistent-firmware-center {
+  min-height: 100%;
+}
+
+.persistent-remote-log-center {
+  height: 100%;
+}
+
+.persistent-command-center[hidden],
+.persistent-remote-log-center[hidden],
+.persistent-firmware-center[hidden] {
+  display: none;
 }
 
 .device-toolbar {
@@ -6600,6 +6622,25 @@ textarea {
   background: var(--accent-soft);
 }
 
+.command-category-bar button.drc-tab-disabled {
+  color: var(--muted-2);
+}
+
+.command-category-bar button small {
+  min-width: 18px;
+  padding: 1px 5px;
+  border-radius: 8px;
+  color: var(--muted);
+  background: var(--fill);
+  font-size: 8px;
+  text-align: center;
+}
+
+.command-category-bar button.active small {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
 .command-context-bar {
   max-width: 420px;
   margin-bottom: 12px;
@@ -9595,8 +9636,7 @@ textarea {
 }
 
 /* OSS management */
-.oss-content,
-.device-tab-content.logs-tab {
+.oss-content {
   overflow: auto;
 }
 
@@ -11512,10 +11552,6 @@ textarea {
 }
 
 /* Firmware upgrade */
-.device-tab-content.firmware-tab {
-  overflow: auto;
-}
-
 .firmware-workspace {
   display: grid;
   min-width: 0;
@@ -12214,6 +12250,11 @@ textarea {
   .remote-log-layout {
     grid-template-columns: 1fr;
     min-height: auto;
+  }
+
+  .persistent-remote-log-center {
+    height: auto;
+    min-height: 100%;
   }
 
   .remote-log-center {
@@ -14086,8 +14127,6 @@ textarea {
 .drc-emergency-landing { color: var(--red); background: var(--surface); }
 .drc-emergency-stop:disabled,
 .drc-emergency-landing:disabled { opacity: 0.45; cursor: not-allowed; }
-
-.device-tabs button.drc-tab-disabled { color: var(--muted-2); }
 
 /* 指点飞行：复用实时飞控的确认卡、提示条与状态胶囊。 */
 .flyto-panel {

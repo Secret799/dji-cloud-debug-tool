@@ -59,6 +59,8 @@ interface CommandCenterProps {
   onService?: ServiceCaller
   onNotify?: (text: string, tone?: 'info' | 'success' | 'error') => void
   allowedCategories?: CommandTemplate['category'][]
+  activeCategory?: CommandTemplate['category']
+  onCategoryChange?: (category: CommandTemplate['category']) => void
   defaultPsdkIndex?: number
   showCategoryBar?: boolean
   mediaServers?: MediaServerProfile[]
@@ -222,6 +224,8 @@ export function CommandCenter({
   onService,
   onNotify,
   allowedCategories,
+  activeCategory,
+  onCategoryChange,
   defaultPsdkIndex,
   showCategoryBar = true,
   mediaServers = [],
@@ -273,7 +277,14 @@ export function CommandCenter({
     () => categories.filter((item) => !allowedCategories || allowedCategories.includes(item.id)),
     [allowedCategories],
   )
-  const [category, setCategory] = useState<CommandTemplate['category']>(availableCategories[0]?.id ?? 'debug')
+  const [internalCategory, setInternalCategory] = useState<CommandTemplate['category']>(availableCategories[0]?.id ?? 'debug')
+  const category = activeCategory && availableCategories.some((item) => item.id === activeCategory)
+    ? activeCategory
+    : internalCategory
+  const setCategory = (next: CommandTemplate['category']): void => {
+    setInternalCategory(next)
+    onCategoryChange?.(next)
+  }
   const commands = useMemo(
     () => providerCommands.filter((command) => (
       command.category === category
