@@ -222,6 +222,18 @@ export interface MqttConnectionRuntime {
   detail?: string
 }
 
+export interface DrcSnapshot {
+  phase: 'idle' | 'entering' | 'entered' | 'exiting' | 'fault'
+  armed: boolean
+  sessionId?: string
+  reason?: string
+}
+
+export type DrcSimulationRequest =
+  | { action: 'start'; profileId: string; brokerProfileId: string; gatewaySn: string }
+  | { action: 'renew'; sessionId: string; version: number }
+  | { action: 'arm' | 'pause' | 'exit' | 'stop' | 'landing'; sessionId: string }
+
 export type MqttRuntimeEvent =
   | ({ type: 'status' } & MqttConnectionRuntime)
   | {
@@ -603,6 +615,11 @@ export interface SeiParserEvent {
 }
 
 export interface DjiDesktopApi {
+  drc: {
+    runtime: () => Promise<DrcSnapshot>
+    simulate: (request: DrcSimulationRequest) => Promise<OperationResult>
+    onState: (listener: (state: DrcSnapshot) => void) => () => void
+  }
   profiles: {
     list: () => Promise<ConnectionProfile[]>
     resolve: (profileId: string) => Promise<ConnectionProfile | undefined>

@@ -24,6 +24,7 @@ const electronApp = await electron.launch({
     ...process.env,
     ELECTRON_DISABLE_SECURITY_WARNINGS: 'true',
     DJI_STUDIO_SKIP_LEGACY_MIGRATION: 'true',
+    DJI_STUDIO_ENABLE_DRC_SIMULATION: '0',
   },
 })
 
@@ -35,6 +36,14 @@ try {
   })
 
   await window.locator('.app-shell').waitFor({ state: 'visible', timeout: 15_000 })
+
+  const drc = await window.evaluate(async () => ({
+    runtime: await window.djiApi.drc.runtime(),
+    start: await window.djiApi.drc.simulate({ action: 'start', profileId: 'smoke', brokerProfileId: 'smoke', gatewaySn: 'SMOKE' }),
+  }))
+  if (drc.runtime.phase !== 'idle' || drc.start.ok || drc.start.error !== 'DRC 模拟默认关闭') {
+    errors.push('drc: simulation IPC must fail closed by default')
+  }
 
   const browserWindow = await electronApp.browserWindow(window)
   await browserWindow.evaluate((instance) => instance.setContentSize(1024, 680))

@@ -68,6 +68,26 @@ describe('MqttConnectionManager', () => {
     mqttMocks.readFile.mockResolvedValue(Buffer.from('certificate'))
   })
 
+  it('waits for the safety hook before closing or replacing the client', async () => {
+    const client = new FakeMqttClient()
+    const replacement = new FakeMqttClient()
+    mqttMocks.connect.mockReturnValueOnce(client).mockReturnValueOnce(replacement)
+    const beforeDisconnect = vi.fn(async (_profileId: string) => {})
+    const manager = new MqttConnectionManager(() => undefined, beforeDisconnect)
+    await manager.connect(createProfile(), '')
+    let flush!: () => void
+    beforeDisconnect.mockImplementationOnce(() => new Promise<void>(resolve => { flush = resolve }))
+    const reconnecting = manager.connect(createProfile(), '')
+    await vi.waitFor(() => expect(flush).toBeDefined())
+    expect(beforeDisconnect).toHaveBeenLastCalledWith('profile-1')
+    expect(client.end).not.toHaveBeenCalled()
+    expect(mqttMocks.connect).toHaveBeenCalledTimes(1)
+    flush()
+    await reconnecting
+    expect(client.end).toHaveBeenCalledOnce()
+    expect(mqttMocks.connect).toHaveBeenCalledTimes(2)
+  })
+
   it('serializes concurrent connect calls for the same profile', async () => {
     let releaseRead!: (value: Buffer) => void
     const firstRead = new Promise<Buffer>((resolve) => {
