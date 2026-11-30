@@ -580,6 +580,12 @@ describe('CommandCenter flight authority gate', () => {
     ],
   } as ConnectionProfile
 
+  it('shows the future emergency stop location without a services command', () => {
+    const markup = renderFlightCenter(profile, [])
+    expect(markup).toContain('急停将在实时飞控面板提供')
+    expect(markup).not.toContain('紧急悬停')
+  })
+
   it.each(['offline', 'expired', 'future', 'wrong-profile', 'cached', 'disconnected', 'reconnecting'] as const)('keeps flight and debug commands locked for %s authority', (scenario) => {
     let device: DeviceTelemetry = {
       profileId: 'profile', sn: 'DOCK-1', type: 'dock', name: 'Dock', online: true,
@@ -599,7 +605,7 @@ describe('CommandCenter flight authority gate', () => {
 
     const status = scenario === 'disconnected' || scenario === 'reconnecting' ? scenario : 'connected'
     const flight = renderFlightCenter(profile, [device], status)
-    expect(flight.match(/class="command-tile[^\"]*locked[^\"]*" disabled=""/g)).toHaveLength(4)
+    expect(flight.match(/class="command-tile[^\"]*locked[^\"]*" disabled=""/g)).toHaveLength(3)
     expect(flight).not.toContain('已获取控制权')
     const debug = renderCommandCenter(profile, 'DOCK-1', [device], status)
     expect(debug).toContain('debug-operation-card locked')
@@ -619,7 +625,7 @@ describe('CommandCenter flight authority gate', () => {
     expect(markup).toContain('未获取控制权')
     expect(markup).toContain('获取飞行控制权')
     expect(markup).not.toContain('释放飞行控制权')
-    expect(markup.match(/class="command-tile[^\"]*locked[^\"]*" disabled=""/g)).toHaveLength(4)
+    expect(markup.match(/class="command-tile[^\"]*locked[^\"]*" disabled=""/g)).toHaveLength(3)
     expect(markup).toContain('需先获取飞行控制权')
     expect(markup).toContain('>等待控制权</button>')
   })
@@ -655,7 +661,7 @@ describe('CommandCenter flight authority gate', () => {
       && command.id !== 'flight-authority-release',
     )
 
-    expect(postAuthorityCommands).toHaveLength(4)
+    expect(postAuthorityCommands).toHaveLength(3)
     expect(postAuthorityCommands.every((command) => command.requiresFlightAuthority)).toBe(true)
   })
 })

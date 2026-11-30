@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ConnectionProfile, DjiDevice, MqttMessageRecord } from '../../../shared/contracts'
 import type { DeviceTelemetry } from './dji'
-import { deviceProvider, superDockSupportsCommand } from './superdock'
+import { deviceProvider, superDockSupportsCommand, SUPERDOCK_SUPPORTED_COMMAND_METHODS, SUPERDOCK_UNSUPPORTED_COMMAND_METHODS } from './superdock'
 import {
   buildDrcStatusEventReply,
   buildServicePayload,
@@ -31,6 +31,32 @@ import {
 } from './dji'
 
 describe('DJI protocol helpers', () => {
+  it('does not add a default DRC uplink subscription to docks', () => {
+    const dock = { id: 'dock-1', sn: 'DOCK-1', name: 'Dock', type: 'dock', enabled: true } satisfies DjiDevice
+    expect(subscriptionsForDevice(dock).map(({ topic }) => topic)).not.toContain('thing/product/DOCK-1/drc/up')
+  })
+
+  it('does not expose emergency stop as a generic command template', () => {
+    for (const provider of ['dji', 'superdock'] as const) {
+      expect(commandTemplatesForProvider(provider)).not.toContainEqual(expect.objectContaining({ method: 'drone_emergency_stop' }))
+    }
+    expect(SUPERDOCK_SUPPORTED_COMMAND_METHODS.has('drone_emergency_stop')).toBe(false)
+  })
+
+  it('keeps SuperDock allow and deny lists disjoint', () => {
+    expect([...SUPERDOCK_SUPPORTED_COMMAND_METHODS].filter((method) => SUPERDOCK_UNSUPPORTED_COMMAND_METHODS.has(method))).toEqual([])
+  })
+
+  it('gives a SuperDock denial precedence over an allow entry', () => {
+    const method = 'fly_to_point_update'
+    SUPERDOCK_SUPPORTED_COMMAND_METHODS.add(method)
+    try {
+      expect(superDockSupportsCommand({ category: 'flight', method })).toBe(false)
+    } finally {
+      SUPERDOCK_SUPPORTED_COMMAND_METHODS.delete(method)
+    }
+  })
+
   it('uses device-type-specific default names', () => {
     expect(defaultDeviceName('dock')).toBe('新机场')
     expect(defaultDeviceName('aircraft')).toBe('新飞机')
@@ -108,7 +134,7 @@ describe('DJI protocol helpers', () => {
       dockModel: 's24m4',
     })
 
-    expect(subscriptions).toHaveLength(8)
+    expect(subscriptions).toHaveLength(7)
     expect(subscriptions.every((subscription) => subscription.source === 'superdock')).toBe(true)
     expect(subscriptions.map((subscription) => subscription.topic)).toContain('sys/product/SB-001/status')
   })

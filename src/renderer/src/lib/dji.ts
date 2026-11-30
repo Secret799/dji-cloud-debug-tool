@@ -351,13 +351,6 @@ export const DJI_TOPIC_TEMPLATES: TopicTemplate[] = [
     qos: 1,
     deviceTypes: ['dock', 'pilot'],
   },
-  {
-    id: 'drc-up',
-    label: 'DRC 上行',
-    topic: 'thing/product/{sn}/drc/up',
-    qos: 0,
-    deviceTypes: ['dock'],
-  },
 ]
 
 export const DJI_COMMANDS: CommandTemplate[] = [
@@ -633,16 +626,6 @@ export const DJI_COMMANDS: CommandTemplate[] = [
     label: '取消返航',
     method: 'return_home_cancel',
     description: '取消当前返航任务',
-    danger: true,
-    requiresFlightAuthority: true,
-    data: {},
-  },
-  {
-    id: 'emergency-stop',
-    category: 'flight',
-    label: '紧急悬停',
-    method: 'drone_emergency_stop',
-    description: '触发飞行器紧急停止',
     danger: true,
     requiresFlightAuthority: true,
     data: {},

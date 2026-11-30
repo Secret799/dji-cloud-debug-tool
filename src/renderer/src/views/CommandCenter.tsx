@@ -23,6 +23,7 @@ import {
   Wifi,
 } from 'lucide-react'
 import type { ConnectionProfile, ConnectionStatus, MediaServerProfile, MqttQos, OperationResult } from '../../../shared/contracts'
+import { EMERGENCY_STOP_PANEL_NOTICE, genericServiceRestriction } from '../../../shared/drc-guard'
 import {
   buildServicePayload,
   commandTemplatesForProvider,
@@ -562,6 +563,11 @@ export function CommandCenter({
       onNotify?.('请求体 method 不能为空', 'error')
       return
     }
+    const restriction = genericServiceRestriction(method)
+    if (restriction) {
+      onNotify?.(restriction, 'error')
+      return
+    }
     if (isCommandUnsupportedForProvider(provider, method)) {
       onNotify?.(`当前 ${isSuperDock ? 'SuperDock' : 'DJI'} 设备不支持指令 ${method}`, 'error')
       return
@@ -774,6 +780,7 @@ export function CommandCenter({
               <span>请先获取飞行控制权，获取成功并建立 DRC 链路后才能发送后续飞行指令。</span>
             </div>
           )}
+          <p className="flight-authority-notice">{EMERGENCY_STOP_PANEL_NOTICE}</p>
         </section>
       )}
 

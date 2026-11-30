@@ -125,6 +125,62 @@ describe('MqttConnectionManager', () => {
     ])
   })
 
+  it('advances the connection epoch only on successful broker connections and ignores replaced clients', async () => {
+    const client = new FakeMqttClient()
+    const replacement = new FakeMqttClient()
+    mqttMocks.connect.mockReturnValueOnce(client).mockReturnValueOnce(replacement)
+    const events: MqttRuntimeEvent[] = []
+    const manager = new MqttConnectionManager((event) => events.push(event))
+    const profile = createProfile()
+    await manager.connect(profile, '')
+    expect(manager.getRuntime()[0].epoch).toBe(0)
+    client.emit('connect')
+    expect(events.at(-1)).toMatchObject({ type: 'status', status: 'connected', epoch: 1 })
+    client.emit('offline')
+    client.emit('close')
+    client.emit('reconnect')
+    client.emit('reconnect')
+    expect(manager.getRuntime()[0]).toMatchObject({ status: 'reconnecting', epoch: 1 })
+    client.emit('connect')
+    expect(events.at(-1)).toMatchObject({ status: 'connected', epoch: 2 })
+
+    await manager.connect(profile, '')
+    client.emit('connect')
+    client.emit('reconnect')
+    expect(manager.getRuntime()[0]).toMatchObject({ status: 'connecting', epoch: 2 })
+    replacement.emit('connect')
+    expect(manager.getRuntime()[0]).toMatchObject({ status: 'connected', epoch: 3 })
+  })
+
+  it('drops high-frequency DRC uplink before emitting records and keeps low-frequency replies', async () => {
+    const client = new FakeMqttClient()
+    mqttMocks.connect.mockReturnValue(client)
+    const events: MqttRuntimeEvent[] = []
+    const manager = new MqttConnectionManager((event) => events.push(event))
+    await manager.connect(createProfile(), '')
+    const topic = 'thing/product/DOCK-1/drc/up'
+    const receive = (topic: string, payload: string) => client.emit('message', topic, Buffer.from(payload), {
+      qos: 0, retain: false, dup: false,
+    })
+    for (const method of ['osd_info_push', 'hsi_info_push', 'delay_info_push', 'heart_beat', 'drc_drone_state_push']) {
+      receive(topic, JSON.stringify({ method }))
+    }
+    expect(events.filter((event) => event.type === 'message')).toEqual([])
+
+    for (const method of ['drone_emergency_stop', 'drc_emergency_landing', 'drc_force_landing']) {
+      receive(topic, JSON.stringify({ method, data: { result: 0 } }))
+    }
+    receive('thing/product/DOCK-1/events', '{"method":"heart_beat"}')
+    receive(topic, 'not JSON')
+    expect(events.flatMap((event) => event.type === 'message' ? [event.message.payload] : [])).toEqual([
+      '{"method":"drone_emergency_stop","data":{"result":0}}',
+      '{"method":"drc_emergency_landing","data":{"result":0}}',
+      '{"method":"drc_force_landing","data":{"result":0}}',
+      '{"method":"heart_beat"}',
+      'not JSON',
+    ])
+  })
+
   it('returns a failure for MQTT 5 SUBACK and UNSUBACK rejection codes', async () => {
     const client = new FakeMqttClient()
     client.subscribe.mockImplementation((_topic, _options, callback) => {

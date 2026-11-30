@@ -162,7 +162,6 @@ export const SUPERDOCK_SUPPORTED_COMMAND_METHODS = new Set([
   'takeoff_to_point',
   'return_home',
   'return_home_cancel',
-  'drone_emergency_stop',
   'payload_authority_grab',
   'camera_photo_take',
   'camera_recording_start',
@@ -180,7 +179,7 @@ export const SUPERDOCK_SUPPORTED_COMMAND_METHODS = new Set([
 ])
 
 export const superDockSupportsCommand = (command: Pick<CommandTemplate, 'category' | 'method'>): boolean =>
-  SUPERDOCK_SUPPORTED_COMMAND_METHODS.has(command.method)
+  !SUPERDOCK_UNSUPPORTED_COMMAND_METHODS.has(command.method) && SUPERDOCK_SUPPORTED_COMMAND_METHODS.has(command.method)
 
 export const isValidSuperDockLtePhone = (areaCode: string, phoneNumber: string): boolean => {
   const normalizedAreaCode = areaCode.trim()
