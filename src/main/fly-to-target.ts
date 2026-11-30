@@ -5,6 +5,8 @@ import { MODE_CODE_LABELS, OSD_MAX_AGE_MS } from './drc-arm-gate'
 // 指点飞行（FlyTo）纯判定。官方字段：points 仅 1 个点，纬度 [-90,90]、经度 [-180,180]、6 位小数；
 // height 为 WGS84 椭球高 [2,10000]、步长 0.1 m；fly_to_point 的 max_speed 0–15、update 为 1–15，本工具要求为正。
 export const FLYTO_NOT_SIGNED_OFF = '指点飞行未签核'
+export const FLYTO_COMMANDER_HEIGHT_MISSING = '需要设备在本次连接内上报 commander_flight_height'
+export const FLYTO_START_MODE_UNVERIFIED = '未核实，需台架确认一键起飞后的飞行模式'
 export const FLYTO_LIMITS_MISSING = '指点飞行场地限值未配置（DJI_STUDIO_FLYTO_LIMITS=<最大速度>:<距机场半径>:<最低椭球高>:<最高椭球高>）'
 // 未核实，需台架复核：只在「手动飞行」(3) 发起，避免覆盖正在进行的一键起飞或他方指点飞行（17）。
 export const FLYTO_START_MODE_CODES: ReadonlySet<number> = new Set([3])
@@ -72,8 +74,10 @@ const commonDenial = (ctx: FlyToContext, modes: ReadonlySet<number>, action: str
 }
 
 // 目标点：椭球高窗口、速度上限与距机场半径（区域边界），全部取场地限值。
+// 飞行器会先爬升到全局生效的 commander_flight_height；本次连接内未上报时爬升高度不可预知，拒绝发起与更新。
 const targetDenial = (ctx: FlyToContext, target: FlyToTarget, maxSpeed: number): string | undefined => {
   const limits = ctx.limits!
+  if (!current(ctx.view.commanderHeight, ctx.epoch)) return FLYTO_COMMANDER_HEIGHT_MISSING
   if (!Number.isInteger(maxSpeed) || maxSpeed < 1 || maxSpeed > limits.maxSpeed) return `速度须为 1 到 ${limits.maxSpeed} m/s 的整数`
   if (target.height < limits.minHeight || target.height > limits.maxHeight) {
     return `目标椭球高须在 ${limits.minHeight}–${limits.maxHeight} m（WGS84 椭球高，不是海拔或相对高度）`
@@ -85,10 +89,18 @@ const targetDenial = (ctx: FlyToContext, target: FlyToTarget, maxSpeed: number):
 }
 
 export const flyToStartDenial = (ctx: FlyToContext, target: FlyToTarget, maxSpeed: number): string | undefined =>
-  commonDenial(ctx, FLYTO_START_MODE_CODES, '发起指点飞行，只允许在空中「手动飞行」状态发起') ?? targetDenial(ctx, target, maxSpeed)
+  commonDenial(ctx, FLYTO_START_MODE_CODES, `发起指点飞行，只允许在空中「手动飞行」状态发起（${FLYTO_START_MODE_UNVERIFIED}）`)
+    ?? targetDenial(ctx, target, maxSpeed)
 
 export const flyToUpdateDenial = (ctx: FlyToContext, target: FlyToTarget, maxSpeed: number): string | undefined =>
   commonDenial(ctx, new Set([FLYTO_ACTIVE_MODE_CODE]), '更新目标点，只允许在「指令飞行」状态更新') ?? targetDenial(ctx, target, maxSpeed)
 
-export const flyToStopDenial = (ctx: FlyToContext): string | undefined =>
-  commonDenial(ctx, new Set([FLYTO_ACTIVE_MODE_CODE]), '结束指点飞行，飞行器当前不在「指令飞行」状态')
+// 一键结束只复查飞行器身份与指令飞行状态：签核、场地限值与外部任务互斥都不应阻止结束本工具自己的任务。
+export const flyToStopDenial = (ctx: Pick<FlyToContext, 'now' | 'epoch' | 'view'>): string | undefined => {
+  const { view, epoch, now } = ctx
+  if (!view.aircraftSn) return '未识别机场下的飞行器'
+  if (view.declaredAircraftSn && view.declaredAircraftSn !== view.aircraftSn) return '档案与拓扑中的飞行器不一致'
+  if (!fresh(view.modeCode, epoch, now)) return '飞行器 OSD 缺失或已超过 2 秒未更新，不能确认可结束'
+  if (view.modeCode.value !== FLYTO_ACTIVE_MODE_CODE) return `飞行器状态为「${modeLabel(view.modeCode.value)}」，不在「指令飞行」状态，不能结束`
+  return undefined
+}

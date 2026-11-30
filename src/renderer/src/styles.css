@@ -14140,3 +14140,12 @@ textarea {
   right: 12px;
   z-index: 2;
 }
+
+.flyto-stop {
+  display: flex;
+  max-width: 260px;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.flyto-stop > small { color: var(--muted); font-size: 11px; }

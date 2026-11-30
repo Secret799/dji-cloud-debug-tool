@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { FlyToTaskSnapshot } from '../../../shared/contracts'
-import { EMPTY_FLYTO_FORM, flyToStatusView, formWithDraft, MAP_PICK_NOT_WGS84, mapPickDraft, parseFlyToForm } from './fly-to'
+import { EMPTY_FLYTO_FORM, flyToStatusView, flyToStopBlocker, formWithDraft, MAP_PICK_NOT_WGS84, mapPickDraft, parseFlyToForm } from './fly-to'
 
 const task = (patch: Partial<FlyToTaskSnapshot> = {}): FlyToTaskSnapshot => ({
   id: 't', profileId: 'p', gatewaySn: 'DOCK-1', status: 'progress', target: { latitude: 1, longitude: 2, height: 100 }, maxSpeed: 5, ...patch,
@@ -33,15 +33,24 @@ describe('FlyTo form parsing', () => {
 
 describe('FlyTo task status view', () => {
   it('offers update only while in progress, stop until terminal, and release for terminal or unknown tasks', () => {
-    expect(flyToStatusView(task())).toMatchObject({ label: '执行中', canAmend: true, canStop: true, canRelease: false })
-    expect(flyToStatusView(task({ status: 'accepted' }))).toMatchObject({ canAmend: false, canStop: true, canRelease: false })
-    expect(flyToStatusView(task({ status: 'sending' }))).toMatchObject({ canAmend: false, canStop: false })
+    expect(flyToStatusView(task())).toMatchObject({ label: '执行中', canAmend: true, canRelease: false })
+    expect(flyToStatusView(task({ status: 'accepted' }))).toMatchObject({ canAmend: false, canRelease: false })
+    expect(flyToStatusView(task({ status: 'sending' }))).toMatchObject({ canAmend: false })
     expect(flyToStatusView(task({ status: 'unknown' }))).toMatchObject({
-      label: '状态未知', canAmend: false, canStop: true, canRelease: true, notes: ['不会自动结束；飞行器离开指令飞行状态后可解除跟踪'],
+      label: '状态未知', canAmend: false, canRelease: true, notes: ['不会自动结束；飞行器离开指令飞行状态后可解除跟踪'],
     })
     for (const status of ['ok', 'failed', 'cancel', 'rejected'] as const) {
-      expect(flyToStatusView(task({ status }))).toMatchObject({ terminal: true, canAmend: false, canStop: false, canRelease: true })
+      expect(flyToStatusView(task({ status }))).toMatchObject({ terminal: true, canAmend: false, canRelease: true })
     }
     expect(flyToStatusView(task({ stopRequested: true })).notes).toEqual(['已请求结束，等待进度确认'])
+    expect(flyToStatusView(task({ stopPending: true })).notes).toEqual(['结束指令已下发，等待回执'])
+  })
+
+  it('explains why the one-click stop is unavailable instead of hiding it', () => {
+    expect(flyToStopBlocker(task())).toBeUndefined()
+    expect(flyToStopBlocker(task({ status: 'unknown' }))).toBeUndefined()
+    expect(flyToStopBlocker(task({ status: 'sending' }))).toBe('等待 fly_to_point 回执后才能结束')
+    expect(flyToStopBlocker(task({ stopPending: true }))).toBe('结束指令正在等待回执，不会重复下发')
+    for (const status of ['ok', 'failed', 'cancel', 'rejected'] as const) expect(flyToStopBlocker(task({ status }))).toBe('该指点飞行任务已结束')
   })
 })

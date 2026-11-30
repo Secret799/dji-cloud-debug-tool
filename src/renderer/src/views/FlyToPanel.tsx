@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import type { DjiDesktopApi, FlyToPrepareRequest, FlyToSnapshot, FlyToSummary, FlyToTaskSnapshot } from '../../../shared/contracts'
+import type { DjiDesktopApi, FlyToPrepareRequest, FlyToSnapshot, FlyToSummary, FlyToTaskSnapshot, OperationResult } from '../../../shared/contracts'
 import {
-  EMPTY_FLYTO_FORM, FLYTO_DISABLED_REASON, flyToStatusView, formatTarget, formWithDraft, parseFlyToForm, type FlyToDraft, type FlyToForm,
+  EMPTY_FLYTO_FORM, FLYTO_CLOSE_NOTICE, FLYTO_DISABLED_REASON, flyToStatusView, flyToStopBlocker, formatTarget, formWithDraft, parseFlyToForm, type FlyToDraft, type FlyToForm,
 } from '../lib/fly-to'
 
 type FlyToApi = DjiDesktopApi['flyTo']
@@ -20,7 +20,7 @@ interface FlyToPanelProps {
 }
 
 const flyToApi = (api?: FlyToApi): FlyToApi => api ?? window.djiApi.flyTo
-const TITLES: Record<FlyToSummary['kind'], string> = { start: '确认指点飞行', update: '确认更新目标点', stop: '确认结束指点飞行' }
+const TITLES: Record<FlyToSummary['kind'], string> = { start: '确认指点飞行', update: '确认更新目标点' }
 
 // 页内确认卡：没有遮罩；只回显主进程摘要，缺失值由主进程写「未知」。
 export const FlyToConfirm = ({ summary, secondsLeft, onCancel, onConfirm }: {
@@ -43,13 +43,24 @@ export const FlyToConfirm = ({ summary, secondsLeft, onCancel, onConfirm }: {
     {summary.notices.map(notice => <div key={notice} className="drc-notice">{notice}</div>)}
     <footer>
       <button type="button" className="button" onClick={onCancel}>取消</button>
-      <button type="button" className="button primary" onClick={onConfirm}>{summary.kind === 'stop' ? '确认结束' : '确认下发'}</button>
+      <button type="button" className="button primary" onClick={onConfirm}>确认下发</button>
     </footer>
   </section>
 )
 
-export const FlyToTaskCard = ({ task, onUpdate, onStop, onRelease }: {
-  task: FlyToTaskSnapshot; onUpdate: () => void; onStop: () => void; onRelease: () => void
+// 一键结束：独立放置、不弹确认、不设快捷键、不抢默认焦点；不可用时写原因，按钮不隐藏。
+export const FlyToStopButton = ({ task, busy, onStop }: { task: FlyToTaskSnapshot; busy: boolean; onStop: () => void }) => {
+  const blocker = busy ? '结束指令正在等待回执，不会重复下发' : flyToStopBlocker(task)
+  return (
+    <div className="flyto-stop">
+      <button type="button" className="drc-emergency-landing" disabled={Boolean(blocker)} onClick={onStop}>结束指点飞行</button>
+      <small>{blocker ?? '点击一次即下发 fly_to_point_stop，不自动重发；回执不代表已停止，以进度事件为准'}</small>
+    </div>
+  )
+}
+
+export const FlyToTaskCard = ({ task, onUpdate, onRelease }: {
+  task: FlyToTaskSnapshot; onUpdate: () => void; onRelease: () => void
 }) => {
   const view = flyToStatusView(task)
   return (
@@ -69,7 +80,6 @@ export const FlyToTaskCard = ({ task, onUpdate, onStop, onRelease }: {
       {view.notes.map(note => <small key={note}>{note}</small>)}
       <div className="drc-actions">
         {view.canAmend && <button type="button" className="button" onClick={onUpdate}>更新目标点</button>}
-        {view.canStop && <button type="button" className="button danger-ghost" onClick={onStop}>结束指点飞行</button>}
         {view.canRelease && <button type="button" className="button" onClick={onRelease}>解除跟踪</button>}
       </div>
     </section>
@@ -80,6 +90,7 @@ export const FlyToPanel = ({ profileId, gatewaySn, snapshot, enabled, draft, onD
   const [form, setForm] = useState<FlyToForm>(EMPTY_FLYTO_FORM)
   const [confirm, setConfirm] = useState(initialConfirm)
   const [busy, setBusy] = useState(false)
+  const [stopping, setStopping] = useState(false)
   const [error, setError] = useState<string>()
   const [now, setNow] = useState(() => Date.now())
   const task = snapshot.task
@@ -101,18 +112,13 @@ export const FlyToPanel = ({ profileId, gatewaySn, snapshot, enabled, draft, onD
   const prepare = async (kind: FlyToPrepareRequest['kind']) => {
     setError(undefined)
     setConfirm(undefined)
-    let request: FlyToPrepareRequest
-    if (kind === 'stop') {
-      if (!mine) return
-      request = { kind, profileId, gatewaySn, taskId: mine.id }
-    } else {
-      const parsed = parseFlyToForm(form)
-      if ('error' in parsed) {
-        setError(parsed.error)
-        return
-      }
-      request = kind === 'start' ? { kind, profileId, gatewaySn, ...parsed } : { kind, profileId, gatewaySn, taskId: mine?.id ?? '', ...parsed }
+    const parsed = parseFlyToForm(form)
+    if ('error' in parsed) {
+      setError(parsed.error)
+      return
     }
+    const request: FlyToPrepareRequest = kind === 'start'
+      ? { kind, profileId, gatewaySn, ...parsed } : { kind, profileId, gatewaySn, taskId: mine?.id ?? '', ...parsed }
     setBusy(true)
     try {
       const result = await flyToApi(api).prepare(request)
@@ -136,6 +142,16 @@ export const FlyToPanel = ({ profileId, gatewaySn, snapshot, enabled, draft, onD
     } finally {
       setBusy(false)
     }
+  }
+  // 本地也只允许一条在途；主进程另有在途判定，二者都不自动重发。
+  const stop = async () => {
+    if (!mine || stopping) return
+    setStopping(true)
+    setError(undefined)
+    const result: OperationResult = await flyToApi(api).stop({ profileId, gatewaySn, taskId: mine.id })
+      .catch(() => ({ ok: false, error: '结束指点飞行失败' }))
+    setStopping(false)
+    if (!result.ok) setError(result.error)
   }
   const release = async () => {
     if (!mine) return
@@ -173,7 +189,9 @@ export const FlyToPanel = ({ profileId, gatewaySn, snapshot, enabled, draft, onD
         <FlyToConfirm summary={activeConfirm.summary} secondsLeft={Math.ceil((activeConfirm.expiresAt - now) / 1_000)}
           onCancel={() => setConfirm(undefined)} onConfirm={() => void submit()} />
       )}
-      {mine && <FlyToTaskCard task={mine} onUpdate={() => void prepare('update')} onStop={() => void prepare('stop')} onRelease={() => void release()} />}
+      {activeMine && <div className="drc-notice">{FLYTO_CLOSE_NOTICE}</div>}
+      {mine && <FlyToStopButton task={mine} busy={stopping} onStop={() => void stop()} />}
+      {mine && <FlyToTaskCard task={mine} onUpdate={() => void prepare('update')} onRelease={() => void release()} />}
     </section>
   )
 }

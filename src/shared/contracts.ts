@@ -288,7 +288,13 @@ export interface FlyToTarget {
 export type FlyToPrepareRequest =
   | { kind: 'start'; profileId: string; gatewaySn: string; target: FlyToTarget; maxSpeed: number }
   | { kind: 'update'; profileId: string; gatewaySn: string; taskId: string; target: FlyToTarget; maxSpeed: number }
-  | { kind: 'stop'; profileId: string; gatewaySn: string; taskId: string }
+
+// 一键结束：不走两步确认，只针对本工具当前任务。
+export interface FlyToStopRequest {
+  profileId: string
+  gatewaySn: string
+  taskId: string
+}
 
 // 脱敏摘要：只含本次将下发的字段与核对用的设备读数；缺失值写「未知」，不编造默认值。
 export interface FlyToSummary {
@@ -324,6 +330,8 @@ export interface FlyToTaskSnapshot {
   remainingTime?: number
   reason?: string
   stopRequested?: boolean
+  // 结束指令在途（等待 fly_to_point_stop 回执），同一时刻只允许一条。
+  stopPending?: boolean
 }
 
 export interface FlyToSnapshot {
@@ -734,6 +742,7 @@ export interface DjiDesktopApi {
     runtime: () => Promise<FlyToRuntime>
     prepare: (request: FlyToPrepareRequest) => Promise<FlyToPrepareResult>
     submit: (confirmId: string) => Promise<OperationResult>
+    stop: (request: FlyToStopRequest) => Promise<OperationResult>
     release: (taskId: string) => Promise<OperationResult>
     onProgress: (listener: (snapshot: FlyToSnapshot) => void) => () => void
   }

@@ -7,6 +7,7 @@ export const IPC_CHANNELS = {
   flyToRuntime: 'fly-to:runtime',
   flyToPrepare: 'fly-to:prepare',
   flyToSubmit: 'fly-to:submit',
+  flyToStop: 'fly-to:stop',
   flyToRelease: 'fly-to:release',
   flyToProgress: 'fly-to:progress',
   drcState: 'drc:state',

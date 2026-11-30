@@ -9,6 +9,7 @@ import type {
   DrcPrepareEnterRequest,
   DrcSimulationRequest,
   FlyToPrepareRequest,
+  FlyToStopRequest,
   FirmwareUploadRequest,
   MapLayerKind,
   MapTileSource,
@@ -238,14 +239,17 @@ const requireRange = (value: unknown, label: string, min: number, max: number): 
 }
 
 // 指点飞行准备：只收固定结构的单点目标（WGS84 椭球高）与整数速度；任务 ID 与 Topic 由主进程生成或解析。
+// 一键结束：只收机场与本工具任务 ID，不带任何载荷。
+export const validateFlyToStop = (value: unknown): FlyToStopRequest => {
+  const request = requirePlainRequest(value, '结束指点飞行请求')
+  requireOnlyKeys(request, ['profileId', 'gatewaySn', 'taskId'], '结束指点飞行请求')
+  return { profileId: validateProfileId(request.profileId), gatewaySn: requireGatewaySn(request.gatewaySn), taskId: validateFlyToTaskId(request.taskId) }
+}
+
 export const validateFlyToPrepare = (value: unknown): FlyToPrepareRequest => {
   const request = requirePlainRequest(value, '指点飞行请求')
   const kind = request.kind
   const base = { profileId: validateProfileId(request.profileId), gatewaySn: requireGatewaySn(request.gatewaySn) }
-  if (kind === 'stop') {
-    requireOnlyKeys(request, ['kind', 'profileId', 'gatewaySn', 'taskId'], '指点飞行请求')
-    return { kind, ...base, taskId: validateFlyToTaskId(request.taskId) }
-  }
   if (kind !== 'start' && kind !== 'update') throw new IpcValidationError('指点飞行动作无效')
   requireOnlyKeys(request, kind === 'start' ? ['kind', 'profileId', 'gatewaySn', 'target', 'maxSpeed'] : ['kind', 'profileId', 'gatewaySn', 'taskId', 'target', 'maxSpeed'], '指点飞行请求')
   const raw = requirePlainRequest(request.target, '目标点')

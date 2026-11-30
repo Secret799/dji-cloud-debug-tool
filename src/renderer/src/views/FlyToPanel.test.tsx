@@ -1,16 +1,16 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { FlyToSnapshot } from '../../../shared/contracts'
-import { FLYTO_DISABLED_REASON } from '../lib/fly-to'
+import { FLYTO_CLOSE_NOTICE, FLYTO_DISABLED_REASON } from '../lib/fly-to'
 import { FlyToPanel, type FlyToPendingConfirm } from './FlyToPanel'
 
-const confirm = (kind: 'start' | 'update' | 'stop' = 'start'): FlyToPendingConfirm => ({
+const confirm = (kind: 'start' | 'update' = 'start'): FlyToPendingConfirm => ({
   confirmId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', expiresAt: Date.now() + 30_000,
   summary: {
     kind, gatewaySn: 'DOCK-1', profileName: '台架', aircraftSn: 'AIR-1', maxSpeed: 5,
     target: { latitude: 22.501123, longitude: 113.9, height: 100 },
     previousTarget: kind === 'update' ? { latitude: 22.5, longitude: 113.9, height: 90 } : undefined,
-    aircraftPosition: '22.500000, 113.900000 · 椭球高 80.0 m', distanceFromDock: '125 m（区域边界 300 m）', commanderFlightHeight: '未知',
+    aircraftPosition: '22.500000, 113.900000 · 椭球高 80.0 m', distanceFromDock: '125 m（区域边界 300 m）', commanderFlightHeight: '80.0 m（相对起飞点）',
     notices: ['将先获取飞行控制权，成功后才下发指点飞行', '飞行器相对起飞点低于 20 m 时会先上升到 20 m'],
   },
 })
@@ -21,16 +21,33 @@ const render = (props: Partial<Parameters<typeof FlyToPanel>[0]> = {}) =>
   renderToStaticMarkup(<FlyToPanel profileId="p" gatewaySn="DOCK-1" snapshot={{}} enabled {...props} />)
 
 describe('FlyTo panel', () => {
-  it('echoes the ellipsoid height, the 20 m rule and an unknown commander height inline, without a modal', () => {
+  it('echoes the ellipsoid height, the 20 m rule and the commander height inline, without a modal', () => {
     const markup = render({ initialConfirm: confirm() })
     for (const text of ['确认指点飞行', '22.501123, 113.900000 · 椭球高 100.0 m', '飞行器相对起飞点低于 20 m 时会先上升到 20 m',
-      '<dt>指点飞行高度</dt><dd>未知</dd>', '125 m（区域边界 300 m）', '>确认下发</button>']) expect(markup).toContain(text)
+      '<dt>指点飞行高度</dt><dd>80.0 m（相对起飞点）</dd>', '125 m（区域边界 300 m）', '>确认下发</button>']) expect(markup).toContain(text)
     expect(markup).not.toMatch(/role="dialog"|modal|backdrop|overlay/)
   })
 
-  it('shows the before and after points for an update and a stop confirmation for its task', () => {
+  it('shows the before and after points for an update confirmation', () => {
     expect(render({ initialConfirm: confirm('update') })).toMatch(/<dt>更新前<\/dt><dd>22\.500000, 113\.900000 · 椭球高 90\.0 m<\/dd><dt>更新后<\/dt>/)
-    expect(render({ initialConfirm: confirm('stop') })).toContain('>确认结束</button>')
+  })
+
+  it('renders a separate one-click stop without confirmation, shortcut or autofocus, and keeps it visible with a reason', () => {
+    const markup = render({ snapshot: task() })
+    const stop = markup.slice(markup.indexOf('<div class="flyto-stop">'), markup.indexOf('<section class="flyto-task"'))
+    expect(stop).toContain('<button type="button" class="drc-emergency-landing">结束指点飞行</button>')
+    expect(stop).toContain('点击一次即下发 fly_to_point_stop，不自动重发')
+    expect(stop).not.toMatch(/accesskey|autofocus|aria-keyshortcuts/i)
+    expect(markup).not.toContain('确认结束')
+    const pending = render({ snapshot: task({ stopPending: true }) })
+    expect(pending).toMatch(/disabled="">结束指点飞行<\/button><small>结束指令正在等待回执，不会重复下发<\/small>/)
+    expect(render({ snapshot: task({ status: 'ok' }) })).toMatch(/disabled="">结束指点飞行<\/button><small>该指点飞行任务已结束<\/small>/)
+  })
+
+  it('warns that closing the desktop app does not end an active task', () => {
+    expect(render({ snapshot: task() })).toContain(FLYTO_CLOSE_NOTICE)
+    expect(render({ snapshot: task({ status: 'ok' }) })).not.toContain(FLYTO_CLOSE_NOTICE)
+    expect(render()).not.toContain(FLYTO_CLOSE_NOTICE)
   })
 
   it('shows a map draft as a draft only and never submits it by itself', () => {
