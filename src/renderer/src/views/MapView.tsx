@@ -11,6 +11,7 @@ import {
   CallbackProperty,
   Cartesian2,
   Cartesian3,
+  Cartographic,
   CesiumTerrainProvider,
   CesiumWidget,
   Color,
@@ -19,6 +20,7 @@ import {
   Entity,
   EntityCollection,
   IonResource,
+  Math as CesiumMath,
   LabelStyle,
   Resource,
   ScreenSpaceEventHandler,
@@ -32,6 +34,7 @@ import type { MapCoordinateSystem, MapTileSource, MapTileSourceHeader } from '..
 import type { DeviceTelemetry } from '../lib/dji'
 import { devicePositions, type DevicePosition } from '../lib/map-device-position'
 import { toCoordinateSystem } from '../lib/map-coord'
+import { mapPickDraft, type FlyToDraft } from '../lib/fly-to'
 import { isTerrainKind } from '../lib/terrain-source'
 
 /** 设备标记点的像素直径 */
@@ -659,6 +662,31 @@ export const useDeviceEntities = (
   }, [ready, widgetRef])
 }
 
+type MapPickResult = ReturnType<typeof mapPickDraft>
+
+// 指点选点：只在开启时把点中的地表经纬度交给 mapPickDraft；高度不从地图取，非 WGS84 底图一律拒绝。
+const useMapPick = (handle: CesiumMapHandle, enabled: boolean, system: MapCoordinateSystem, onResult: (result: MapPickResult) => void): void => {
+  const { widgetRef, ready } = handle
+  const stateRef = useRef({ enabled, system, onResult })
+  stateRef.current = { enabled, system, onResult }
+  useEffect(() => {
+    const widget = widgetRef.current
+    if (!ready || !widget || widget.isDestroyed()) return
+    const handler = new ScreenSpaceEventHandler(widget.scene.canvas)
+    handler.setInputAction((movement: { position: Cartesian2 }) => {
+      const { enabled: on, system: current, onResult: report } = stateRef.current
+      if (!on || pickedDeviceSn(widget.scene.pick(movement.position))) return
+      const ray = widget.camera.getPickRay(movement.position)
+      const cartesian = ray ? widget.scene.globe.pick(ray, widget.scene) : undefined
+      const point = cartesian ? Cartographic.fromCartesian(cartesian) : undefined
+      report(mapPickDraft(point && { latitude: CesiumMath.toDegrees(point.latitude), longitude: CesiumMath.toDegrees(point.longitude) }, current))
+    }, ScreenSpaceEventType.LEFT_CLICK)
+    return () => {
+      if (!handler.isDestroyed()) handler.destroy()
+    }
+  }, [ready, widgetRef])
+}
+
 interface MapToolbarProps {
   /** 当前底图源名称，未配置时为空 */
   sourceName?: string
@@ -775,6 +803,8 @@ interface MapViewProps {
   onOpenSources: () => void
   /** 点击设备标记后返回设备 SN */
   onSelectDevice?: (sn: string) => void
+  /** 指点选点：只写草稿，不发指令 */
+  onFlyToDraft?: (draft: FlyToDraft) => void
 }
 
 /**
@@ -783,7 +813,7 @@ interface MapViewProps {
  * @param props 视图属性
  * @returns 地图视图元素
  */
-export function MapView({ sources, devices, onOpenSources, onSelectDevice }: MapViewProps) {
+export function MapView({ sources, devices, onOpenSources, onSelectDevice, onFlyToDraft }: MapViewProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const creditRef = useRef<HTMLDivElement>(null)
   const map = useCesiumMap(containerRef, creditRef)
@@ -799,6 +829,16 @@ export function MapView({ sources, devices, onOpenSources, onSelectDevice }: Map
   useBasemapLayer(map, activeSource)
   const terrain = useTerrainLayer(map, terrainSource)
   useDeviceEntities(map, positions, system, onSelectDevice)
+  const [picking, setPicking] = useState(false)
+  const [pickNote, setPickNote] = useState<string>()
+  useMapPick(map, picking && Boolean(onFlyToDraft), system, (result) => {
+    if ('error' in result) {
+      setPickNote(result.error)
+      return
+    }
+    onFlyToDraft?.(result.draft)
+    setPickNote(`草稿：${result.draft.latitude.toFixed(6)}, ${result.draft.longitude.toFixed(6)}（WGS84），请到设备 › 指点飞行核对并填写椭球高`)
+  })
 
   const focusOnDevices = (): void => {
     const widget = map.widgetRef.current
@@ -844,6 +884,7 @@ export function MapView({ sources, devices, onOpenSources, onSelectDevice }: Map
         </div>
       )}
       {map.runtimeError && <div className="map-banner error" role="alert">{map.runtimeError}</div>}
+      {pickNote && <div className="map-banner" role="status">{pickNote}</div>}
       {terrain.state === 'failed' && terrain.detail && (
         <div className="map-banner" role="status">
           <span>{terrain.detail}</span>
@@ -853,6 +894,12 @@ export function MapView({ sources, devices, onOpenSources, onSelectDevice }: Map
 
       <div className="map-stage">
         <div ref={containerRef} className="map-canvas" />
+        {onFlyToDraft && (
+          <button type="button" className="button secondary compact map-pick-toggle" aria-pressed={picking}
+            onClick={() => { setPicking(!picking); setPickNote(picking ? undefined : '指点选点已开启：点击地表只写草稿，不发任何指令') }}>
+            {picking ? '结束指点选点' : '指点选点'}
+          </button>
+        )}
         <DeviceDetailPanel positions={positions} system={system} />
         <MissingFixPanel devices={missingFix} />
       </div>
