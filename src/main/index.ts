@@ -54,6 +54,7 @@ import { LEGACY_APP_NAME, migrateLegacyUserData } from './legacy-user-data'
 import { MqttConnectionManager } from './mqtt-manager'
 import { DrcSession } from './drc-session'
 import { beginSimulation, simulationBroker } from './drc-simulation'
+import { DrcTelemetryBatcher } from './drc-telemetry'
 import { ProfileStore } from './profile-store'
 import { MediaServerStore } from './media-server-store'
 import { MediaServerManager } from './media-server-manager'
@@ -117,6 +118,11 @@ const drcSession = new DrcSession((state) => {
     mainWindow.webContents.send(IPC_CHANNELS.drcState, state)
   }
 }, undefined, drcWindowFocused)
+const drcTelemetry = new DrcTelemetryBatcher((batch) => {
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send(IPC_CHANNELS.drcTelemetry, batch)
+  }
+})
 
 const assertTrustedRenderer = (event: Electron.IpcMainInvokeEvent): void => {
   const expectedFrame = mainWindow?.webContents.mainFrame
@@ -288,10 +294,13 @@ const createWindow = (): void => {
   window.on('focus', () => { if (drcWindowFocused()) drcSession.foreground() })
   window.on('close', () => { if (mainWindow === window) void drcSession.stop('窗口正在关闭') })
   window.webContents.on('render-process-gone', () => {
-    if (mainWindow === window) void drcSession.stop('渲染进程已退出')
+    if (mainWindow !== window) return
+    drcTelemetry.clear()
+    void drcSession.stop('渲染进程已退出')
   })
   window.on('closed', () => {
     if (mainWindow !== window) return
+    drcTelemetry.clear()
     const stopping = drcSession.stop('窗口已关闭')
     mainWindow = null
     trustedRendererUrl = null
@@ -741,7 +750,10 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
 
   profileStore = new ProfileStore()
   mqttManager = new MqttConnectionManager((event) => {
-    if (event.type === 'status') drcSession.connectionChanged(event.profileId, event.epoch, event.status === 'connected')
+    if (event.type === 'status') {
+      drcTelemetry.clearProfile(event.profileId)
+      drcSession.connectionChanged(event.profileId, event.epoch, event.status === 'connected')
+    }
     if (event.type === 'message' && event.message.direction === 'in' && event.message.topic.endsWith('/events')) {
       const runtime = mqttManager.getRuntime().find(item => item.profileId === event.profileId)
       if (runtime?.status === 'connected') drcSession.observeEvent(event.profileId, runtime.epoch, event.message)
@@ -749,7 +761,12 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send(IPC_CHANNELS.runtimeEvent, event)
     }
-  }, (profileId) => drcSession.beforeDisconnect(profileId))
+  }, (profileId) => {
+    drcTelemetry.clearProfile(profileId)
+    return drcSession.beforeDisconnect(profileId)
+  }, (source, payload, parsed) => {
+    if (mainWindow && !mainWindow.isDestroyed() && !quitCleanupStarted) drcTelemetry.offer(source, payload, parsed)
+  })
   mediaServerStore = new MediaServerStore()
   mediaServerManager = new MediaServerManager(mediaServerStore, (runtime) => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC_CHANNELS.mediaRuntimeEvent, runtime)
@@ -825,6 +842,7 @@ app.on('before-quit', (event) => {
   if (quitCleanupStarted) return
   quitCleanupStarted = true
 
+  drcTelemetry.clear()
   const stopping = drcSession.stop('应用正在退出')
   const cleanup = Promise.all([
     webDavBackupManager ? webDavBackupManager.flushPending() : Promise.resolve(),

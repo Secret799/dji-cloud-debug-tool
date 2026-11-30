@@ -68,6 +68,21 @@ describe('cloud responder', () => {
     }), { enabled: true })).toBeUndefined()
   })
 
+  it('never auto-replies to main-handled events, even for known sessions and explicit auto-reply', () => {
+    const sessions = registerResponderSession(new Set(), 'DOCK-1', { method: 'drc_mode_enter', bid: 'bid-5' })
+    for (const method of ['drc_status_notify', 'joystick_invalid_notify']) {
+      const record = incoming('thing/product/DOCK-1/events', {
+        tid: 'tid-5', bid: 'bid-5', method, need_reply: 1, data: {},
+      })
+      expect(buildCloudResponderAction({ ...record, handledByMain: true }, { enabled: true, initiatedSessions: sessions })).toBeUndefined()
+      expect(buildCloudResponderAction(record, { enabled: true })?.kind).toBe('publish')
+    }
+    const untrusted = incoming('thing/product/DOCK-1/events', {
+      tid: 'tid-6', method: 'drc_status_notify', need_reply: 1, handledByMain: true,
+    })
+    expect(buildCloudResponderAction(untrusted, { enabled: true })?.kind).toBe('publish')
+  })
+
   it('supports a session key for a request without a bid', () => {
     expect(createResponderSessionKey('DOCK-1', { method: 'flighttask_prepare', flightId: 'flight-1' }))
       .toBe('DOCK-1:flighttask_prepare:flight-1')

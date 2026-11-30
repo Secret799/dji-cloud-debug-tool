@@ -211,6 +211,7 @@ export interface MqttMessageRecord {
   timestamp: number
   size: number
   duplicate?: boolean
+  handledByMain?: boolean
   properties?: Record<string, unknown>
 }
 
@@ -233,6 +234,20 @@ export type DrcSimulationRequest =
   | { action: 'start'; profileId: string; brokerProfileId: string; gatewaySn: string }
   | { action: 'renew'; sessionId: string; version: number }
   | { action: 'arm' | 'pause' | 'exit' | 'stop' | 'landing'; sessionId: string }
+
+export type DrcTelemetryMethod = 'osd_info_push' | 'hsi_info_push' | 'delay_info_push' | 'drc_drone_state_push'
+
+export interface DrcTelemetryValues {
+  [field: string]: number | boolean | { video_id: string; liveview_delay_time: number }[] | undefined
+  liveview_delay_list?: { video_id: string; liveview_delay_time: number }[]
+}
+
+export interface DrcTelemetryBatch {
+  profileId: string
+  gatewaySn: string
+  epoch: number
+  samples: Partial<Record<DrcTelemetryMethod, { values: DrcTelemetryValues; count: number; receivedAt: number }>>
+}
 
 export type MqttRuntimeEvent =
   | ({ type: 'status' } & MqttConnectionRuntime)
@@ -619,6 +634,7 @@ export interface DjiDesktopApi {
     runtime: () => Promise<DrcSnapshot>
     simulate: (request: DrcSimulationRequest) => Promise<OperationResult>
     onState: (listener: (state: DrcSnapshot) => void) => () => void
+    onTelemetry: (listener: (batch: DrcTelemetryBatch[]) => void) => () => void
   }
   profiles: {
     list: () => Promise<ConnectionProfile[]>

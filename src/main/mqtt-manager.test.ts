@@ -201,6 +201,36 @@ describe('MqttConnectionManager', () => {
     ])
   })
 
+  it('routes only live uplink from configured DJI docks to read-only telemetry', async () => {
+    const client = new FakeMqttClient()
+    mqttMocks.connect.mockReturnValue(client)
+    const sink = vi.fn()
+    const events = vi.fn()
+    const manager = new MqttConnectionManager(events, undefined, sink)
+    const dock = { id: 'dock', name: 'Dock', sn: 'DOCK-1', type: 'dock', dockModel: 'dock2' } as const
+    await manager.connect({ ...createProfile(), devices: [dock, { ...dock, sn: 'SUPER', provider: 'superdock' },
+      { ...dock, sn: 'DISABLED', enabled: false }] }, '')
+    const payload = Buffer.from('{"method":"osd_info_push","data":{"height":1}}')
+    const receive = (sn: string, retain = false, data = payload) =>
+      client.emit('message', `thing/product/${sn}/drc/up`, data, { qos: 0, retain, dup: false })
+    receive(dock.sn)
+    client.emit('connect')
+    receive(dock.sn, true)
+    receive('SUPER')
+    receive('DISABLED')
+    receive('UNKNOWN')
+    receive(dock.sn, false, Buffer.alloc(65_537, 'x'))
+    receive(dock.sn)
+    client.emit('offline')
+    receive(dock.sn)
+    expect(sink).toHaveBeenCalledExactlyOnceWith({
+      profileId: 'profile-1', gatewaySn: dock.sn, epoch: 1, dockModel: 'dock2',
+    }, payload, { method: 'osd_info_push', data: { height: 1 } })
+    expect(events.mock.calls.some(([event]) => event.type === 'message')).toBe(false)
+    expect(client.subscribe).not.toHaveBeenCalled()
+    expect(client.publish).not.toHaveBeenCalled()
+  })
+
   it('returns a failure for MQTT 5 SUBACK and UNSUBACK rejection codes', async () => {
     const client = new FakeMqttClient()
     client.subscribe.mockImplementation((_topic, _options, callback) => {

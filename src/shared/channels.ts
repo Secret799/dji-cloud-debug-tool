@@ -2,6 +2,7 @@ export const IPC_CHANNELS = {
   drcRuntime: 'drc:runtime',
   drcSimulate: 'drc:simulate',
   drcState: 'drc:state',
+  drcTelemetry: 'drc:telemetry',
   profilesList: 'profiles:list',
   profilesResolve: 'profiles:resolve',
   profilesSave: 'profiles:save',
